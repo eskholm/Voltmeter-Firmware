@@ -1,5 +1,8 @@
 """Open the generated file in offline Chrome. No actual serial port is selected."""
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from tempfile import TemporaryDirectory
 import json
 
@@ -16,19 +19,23 @@ with sync_playwright() as pw, TemporaryDirectory() as folder:
     page = context.new_page()
     errors, network = [], []
     page.on("pageerror", lambda exc: errors.append(str(exc)[:200]))
-    # Serve both same-origin responses in memory. Load only the downloaded
-    # file, with networking disabled, for the remaining checks.
-    base = "https://voltmeter.invalid/"
-    assets = {base: release / "index.html", base + installer.relative_to(release).as_posix(): installer}
-    page.route("**/*", lambda route: route.fulfill(path=assets[route.request.url]))
-    page.goto(base)
-    with page.expect_download() as download:
-        page.get_by_role("link", name="Download USB installer").click()
-    assert download.value.suggested_filename == installer.name
-    saved = Path(folder) / installer.name
-    download.value.save_as(saved)
-    assert saved.read_bytes() == installer.read_bytes()
-    page.unroute("**/*")
+    # Chrome can transfer a download outside Playwright's page routes.
+    # Serve the release on loopback and shut it down before opening the file.
+    handler = partial(SimpleHTTPRequestHandler, directory=str(release))
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            with page.expect_download() as download:
+                page.get_by_role("link", name="Download USB installer").click()
+            assert download.value.suggested_filename == installer.name
+            saved = Path(folder) / installer.name
+            download.value.save_as(saved)
+            assert saved.read_bytes() == installer.read_bytes()
+        finally:
+            server.shutdown()
+            worker.join()
     context.set_offline(True)
     page.on("request", lambda r: network.append(r.url) if r.url.startswith("http") else None)
     page.goto(saved.as_uri())
