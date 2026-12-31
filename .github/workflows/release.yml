@@ -18,6 +18,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
     env:
       VOLTMETER_MANIFEST_URL: https://eskholm.github.io/Voltmeter-Firmware/manifest.json
     steps:
@@ -27,15 +30,33 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Reuse the published image for release note corrections
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet HEAD^ HEAD -- SOURCE_REVISION; then
+            git diff --exit-code HEAD^ HEAD -- firmware ':!firmware/README.md' ':!firmware/whats-new.txt'
+            run=$(gh run list --workflow release.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+            test -n "$run"
+            gh run download "$run" -n VoltMeter-release -D .build/release
+            (cd .build/release && sha256sum -c SHA256SUMS.txt)
+            python scripts/package-release.py --notes-only
+            echo 'only=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Install pinned ESPHome
+        if: steps.notes.outputs.only != 'true'
         run: pip install -r firmware/requirements.txt
       - name: Test production firmware logic
+        if: steps.notes.outputs.only != 'true'
         run: |
           mkdir -p docs/verification web/installer
           python scripts/test-consumer.py
           python scripts/test-consumer-extended.py
           python scripts/test-portal.py
       - name: Build and verify OTA image
+        if: steps.notes.outputs.only != 'true'
         run: |
           python scripts/compile.py
           python scripts/package-release.py
@@ -45,6 +66,7 @@ jobs:
           cp SOURCE_REVISION .build/release/
           cp LICENSE .build/release/
       - uses: actions/upload-artifact@v4
+        if: steps.notes.outputs.only != 'true'
         with:
           name: VoltMeter-bootstrap
           path: |
