@@ -80,6 +80,7 @@ esphome:
             io.station=[](){return id(wifi_radio).is_connected();};
             io.subscribed=[](){return id(voltmeter_api).is_connected_with_state_subscription();};
             io.usb_connected=[](){return usb_serial_jtag_is_connected();};
+            io.input_near_zero=[](){return id(calibrated_battery_adc).input_near_zero();};
             io.pending_boot=[](){esp_ota_img_states_t state{};return esp_ota_get_state_partition(esp_ota_get_running_partition(),&state)==ESP_OK&&state==ESP_OTA_IMG_PENDING_VERIFY;};
             id(firmware_update).set_guards(
               [](){return voltmeter::consumer.remote_check_allowed();},

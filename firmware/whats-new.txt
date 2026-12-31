@@ -1,1 +1,1 @@
-Fixed the display staying on InIt after an OTA update. It now turns off after the first reading while minute reports continue.
+Configure VoltMeter on a USB charger without a battery. Power-on opens saved Wi-Fi for ten minutes. Tap SHOW to reconnect or hold it for ten seconds for CFG.

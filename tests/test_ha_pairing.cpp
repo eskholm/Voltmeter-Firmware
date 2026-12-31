@@ -231,6 +231,111 @@ static void paired_manual_test() {
   d.to_sleep(2000);assert(!radio.enabled);
   std::cout<<"PASS paired manual test from USB: 6 s, Err2, CFG restored, Done closes.\n";
 }
+static void charger_power_on(){
+  reset();configure_battery();save_wifi();assert(mark_ha_paired());
+  Device d(true,false);d.supply=NAN;d.rt.io.input_near_zero=[](){return true;};
+  bool web=false;
+  portal_service.lan=[&](bool on){web=on;};
+  const auto start=fake_ms;
+  d.run(1500);assert(radio.enabled&&!web&&d.shown.empty());
+  d.station=true;d.run(300000);assert(web&&radio.enabled&&!d.ha);
+  d.ha=true;d.run(100);assert(d.rt.edit_temperature(-1.f));
+  while(fake_ms<start+599900)d.step();
+  assert(web&&radio.enabled&&!d.rt.begin_remote_update());
+  d.to_sleep(3000);assert(fake_ms>=start+600000&&!radio.enabled&&!web);
+  // Keep the RTC state across two real scheduler boundaries. An open input
+  // must not renew the invalid-sample retry budget at every timer wake.
+  for(int i=0;i<2;++i){
+    const auto wait=remaining_ms(voltmeter_schedule,fake_ms);
+    assert(wait>60000);fake_ms+=wait;
+    portal_service={};radio={};
+    Device timer(false,false);timer.supply=NAN;timer.rt.io.input_near_zero=[](){return true;};
+    timer.to_sleep();assert(!radio.enables&&!timer.reports);
+    assert(!voltmeter_schedule.confirmation_ms&&voltmeter_alarm_runtime.invalid_retries==3);
+  }
+  reset();Device fresh(true,false);fresh.rt.io.input_near_zero=[](){return true;};
+  fresh.open_setup();const auto shown=fresh.log.back().first;
+  while(fake_ms<shown+299900)fresh.step();
+  assert(fresh.shown=="CFG"&&radio.enabled&&!fresh.rt.ble_setup_allowed());
+  fresh.to_sleep(2000);assert(fake_ms>=shown+300000&&!radio.enabled);
+  std::cout<<"PASS charger power-on: ten-minute LAN independent of HA, or five-minute CFG without Wi-Fi credentials.\n";
+}
+static void charger_setup(){
+  reset();configure_battery();save_wifi();assert(mark_ha_paired());
+  Device d(false,false);d.supply=NAN;d.rt.io.input_near_zero=[](){return true;};
+  levels[5]=0;const auto start=d.wait_for("CFG",11000);levels[5]=1;d.run(3900);
+  assert(d.shown=="CFG"&&radio.enabled&&!d.rt.ble_setup_allowed());
+  auto cfg=settings;cfg.report_minutes=30;assert(portal_service.save(cfg));
+  assert(d.rt.action("test"));d.wait_for("Conn");d.station=true;
+  d.wait_for("HA");d.ha=true;d.wait_for("donE");d.wait_for("CFG");
+  while(fake_ms<start+299900)d.step();
+  assert(radio.enabled&&d.shown=="CFG"&&ha_paired());
+  d.to_sleep(2000);assert(fake_ms>=start+300000&&!radio.enabled);
+  reset(false);Device next(false,false);
+  assert(settings.report_minutes==30&&ha_paired());
+  std::cout<<"PASS charger without USB host: physical CFG, save, paired test and five-minute deadline.\n";
+}
+static void charger_show(){
+  reset();configure_battery();save_wifi();assert(mark_ha_paired());
+  Device d(false,false);d.supply=0.f;d.rt.io.input_near_zero=[](){return true;};
+  bool web=false;
+  portal_service.lan=[&](bool on){web=on;};
+  d.rt.io.charging=[](bool on){assert(!on);};
+  const auto start=fake_ms;
+  levels[5]=0;d.run(100);levels[5]=1;d.run(1400);
+  assert(radio.enabled&&!web);
+  d.station=true;d.run(100);assert(web);
+  d.ha=true;d.run(100);
+  assert(!portal_service.update_power()&&!d.rt.remote_check_allowed()&&!d.rt.begin_remote_update());
+  assert(d.rt.edit_threshold(&LegacyUserSettings::warning12,12.23f));
+  while(fake_ms<start+599900)d.step();
+  assert(web&&radio.enabled&&d.rt.status().find("\"voltage\":null")!=std::string::npos);
+  d.to_sleep(3000);assert(fake_ms>=start+600000&&!radio.enabled&&!web);
+  reset(false);Device next(false,false);
+  assert(settings.warning12==12230&&ha_paired());
+  std::cout<<"PASS charger SHOW: ten-minute LAN and HA controls, null voltage, no charging or OTA.\n";
+}
+static void charger_guards(){
+  reset();reset_reason=ESP_RST_BROWNOUT;
+  try{voltmeter_start_guard();assert(false);}catch(SleepEntered&){assert(!radio.enabled&&!radio.enables);}
+  for(bool ota:{true,false}){
+    reset();configure_battery();save_wifi();assert(mark_ha_paired());
+    if(!ota)assert(save_radio_mode(RadioMode::BLE));
+    Device d(true,false,ota);d.supply=NAN;d.rt.io.input_near_zero=[](){return true;};
+    d.to_sleep();assert(!radio.enabled&&!radio.enables&&!d.reports);
+  }
+  // Neither physical SHOW nor an empty battery input suffices on its own.
+  for(bool manual:{false,true}){
+    reset();configure_battery();save_wifi();assert(mark_ha_paired());
+    Device d(false,false);d.supply=NAN;
+    d.rt.io.input_near_zero=[manual](){return !manual;};
+    if(manual){levels[5]=0;d.run(100);levels[5]=1;}
+    d.to_sleep();assert(!radio.enabled&&!radio.enables&&!d.reports);
+  }
+  for(float sample:{NAN,9.f}){
+    reset();configure_battery();save_wifi();assert(mark_ha_paired());
+    Device d(false,false);d.supply=NAN;d.rt.io.input_near_zero=[](){return true;};
+    d.station=d.ha=true;
+    levels[5]=0;d.run(100);levels[5]=1;d.run(1400);assert(radio.enabled);
+    d.supply=sample;d.rt.io.input_near_zero=[](){return false;};
+    d.to_sleep(63000);assert(!radio.enabled);
+    reset();Device fresh(true,false);fresh.rt.io.input_near_zero=[](){return true;};
+    fresh.open_setup();
+    fresh.supply=sample;fresh.rt.io.input_near_zero=[](){return false;};
+    fresh.to_sleep(31000);assert(!radio.enabled);
+  }
+  std::cout<<"PASS charger radio reset, BLE-only, timer and ADC guards, fresh faults stop LAN and CFG.\n";
+}
+static void charger_upload_gate(){
+  reset();configure_battery();save_wifi();assert(mark_ha_paired());
+  Device d(true,false);d.supply=NAN;d.rt.io.input_near_zero=[](){return true;};
+  d.station=d.ha=true;d.run(1500);assert(radio.enabled&&!portal_service.update_power());
+  d.supply=12.8f;d.rt.io.input_near_zero=[](){return false;};d.run(61000);
+  assert(d.voltage==12.8f&&portal_service.update_power()&&!portal_service.display_code(1234));
+  levels[5]=0;d.run(100);levels[5]=1;d.run(1500);
+  assert(portal_service.display_code(1234)&&d.shown=="1234");
+  std::cout<<"PASS connecting a battery after charger power-on does not authorize an upload PIN until physical SHOW.\n";
+}
 static void mark_failure() {
   reset();Device d;d.start_from_cfg("wifi_saved");
   auto before=nvs;esphome::save_fail=true;d.ha=true;
@@ -636,6 +741,7 @@ static void buzzer_patterns(){
   std::cout<<"PASS short and triple-critical buzzer patterns, warning/critical cadence and low-supply cutoff.\n";
 }
 int main() {
+  charger_power_on();charger_setup();charger_show();charger_guards();charger_upload_gate();
   ota_boot_display(false);ota_boot_display(true);
   hardware_controls();remote_display();deferred_gestures();ble_windows();buzzer_patterns();
   scheduled_controls();firmware_window();beacon_test();radio_modes();managed_ota_gate();

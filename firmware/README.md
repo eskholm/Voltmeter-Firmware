@@ -31,6 +31,13 @@ The default is three seconds per reading. With saved Wi-Fi and a valid
 battery reading of at least 10.4 V this opens a ten-minute session.
 Use `http://<device-IP>/` for local settings during a Wi-Fi connection.
 
+To configure on a USB charger, leave the battery disconnected and apply
+USB power. A power-on with Wi-Fi enabled and saved opens the same ten-minute
+window. Tap **SHOW** to reopen it, or hold for ten seconds for `CFG`.
+All 48 ADC conversions must indicate a near-zero input. The board cannot
+distinguish an open input from a signal stuck at zero. Battery voltage is
+unavailable, and USB alone cannot authorize OTA or BLE transmissions.
+
 The ESPHome API on port 6053 and local HTTP interface accept changes
 without authentication. Use a trusted LAN. Hold **SHOW** for ten seconds
 to open the five-minute `CFG` hotspot. Connect to `Voltmeter-XXXXXX` and
