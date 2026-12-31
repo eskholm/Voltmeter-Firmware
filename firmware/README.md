@@ -5,6 +5,13 @@ The active configuration is `voltmeter.yaml`. The target is an ESP32-C3 with
 OTA application partition and retain NVS, including Wi-Fi, thresholds,
 device identity and ADC calibration. No PCB changes are required.
 
+## Publishing
+
+For every firmware release, replace `firmware/whats-new.txt` with one short
+English line describing the user-visible change. Use at most 180 characters.
+The packager adds the “What's new” heading to the Home Assistant release notes.
+Public builds reject missing notes and notes repeated from the previous release.
+
 ## Use
 
 Tap SHOW for fresh battery voltage followed by TMP112 board temperature.
