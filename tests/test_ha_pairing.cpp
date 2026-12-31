@@ -58,9 +58,10 @@ struct Device {
   std::string shown;
   std::vector<std::pair<Instant,std::string>> log;
   int reports=0,closes=0;
-  explicit Device(bool cold=true, bool connected_usb=true):usb(connected_usb) {
+  explicit Device(bool cold=true, bool connected_usb=true, bool pending_ota=false):usb(connected_usb) {
     reset_reason=cold?ESP_RST_POWERON:ESP_RST_DEEPSLEEP;wake_cause=0;levels[5]=1;
     auto &io=rt.io;
+    io.pending_boot=[pending_ota](){return pending_ota;};
     io.adc=[this](){return supply;};
     io.voltage=[this](){return voltage;};io.temperature=[](){return 18.f;};
     io.isolate=[](bool){};io.beep=[](bool){};io.led=[](bool){};
@@ -466,6 +467,21 @@ static void radio_modes(){
   show.run(1000);assert(show.rt.edit_radio("Both")&&ble_enabled()&&wifi_enabled());
   std::cout<<"PASS persisted radio selection, BLE-only scheduled report and bounded advertising, SHOW Wi-Fi and HA edits.\n";
 }
+static void ota_boot_display(bool subscribed){
+  reset();configure_battery();save_wifi();assert(mark_ha_paired());
+  Device d(true,false,true);d.supply=13.7f;
+  d.run(1000);
+  assert(d.shown.empty()&&radio.enabled&&d.reports==1);
+  d.station=true;d.ha=subscribed;
+  portal_service.updated();
+  d.run(301000);
+  assert(d.shown.empty()&&!d.sleeping&&radio.enabled&&d.reports==6);
+  if(subscribed){
+    assert(d.rt.remote_show());
+    d.wait_for("V");assert(d.reports==7);
+  }
+  std::cout<<"PASS OTA boot clears InIt before Wi-Fi, minute reports continue with HA subscribed="<<subscribed<<".\n";
+}
 static void managed_ota_gate(){
   reset();configure_battery();save_wifi();assert(mark_ha_paired());
   Device d(true,false);d.station=d.ha=true;
@@ -620,6 +636,7 @@ static void buzzer_patterns(){
   std::cout<<"PASS short and triple-critical buzzer patterns, warning/critical cadence and low-supply cutoff.\n";
 }
 int main() {
+  ota_boot_display(false);ota_boot_display(true);
   hardware_controls();remote_display();deferred_gestures();ble_windows();buzzer_patterns();
   scheduled_controls();firmware_window();beacon_test();radio_modes();managed_ota_gate();
   minute_reports(false);minute_reports(true);

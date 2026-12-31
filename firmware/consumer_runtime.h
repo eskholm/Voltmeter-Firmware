@@ -474,6 +474,7 @@ class ConsumerRuntime {
    voltmeter_extend_guard(remaining>30000?(remaining+10000)*1000ULL:40000000ULL);
   }
   if(show_network_)show("Conn");
+  else if(cold_&&requested)io.display_off();  // A silent OTA session has no status frame to replace InIt.
   wifi->disable();wifi->set_ap_timeout(0);
   wifi->clear_sta();wifi->enable(); // Framework loads key88491487 before any RAM STA override.
   fresh_report_=false;
