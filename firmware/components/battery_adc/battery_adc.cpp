@@ -17,7 +17,7 @@ void BatteryADC::setup() {
   if (adc_cali_create_scheme_curve_fitting(&cal, &calibration_) != ESP_OK) mark_failed();
 }
 void BatteryADC::begin_diagnostics() {
-  count_ = 0;
+  count_ = near_zero_count_ = 0;
   minimum_ = 4095;
   maximum_ = 0;
   sum_ = sum_squares_ = 0;
@@ -30,15 +30,22 @@ float BatteryADC::raw_sd() const {
 }
 void BatteryADC::update() {
   if (count_ == WINDOW_SIZE) count_ = -1;
-  if (is_failed() || !unit_ || !calibration_) { count_ = -1; publish_state(NAN); return; }
+  if (near_zero_count_ == WINDOW_SIZE) near_zero_count_ = -1;
+  if (is_failed() || !unit_ || !calibration_) { count_ = near_zero_count_ = -1; publish_state(NAN); return; }
   float total = 0;
+  bool valid = true;
   for (int i = 0; i < 16; ++i) {
     int raw = 0, mv = 0;
-    if (adc_oneshot_read(unit_, ADC_CHANNEL_0, &raw) != ESP_OK || raw <= 0 || raw >= 4095 ||
-        adc_cali_raw_to_voltage(calibration_, raw, &mv) != ESP_OK || mv <= 0 || mv > 1050) {
-      count_ = -1;
+    if (adc_oneshot_read(unit_, ADC_CHANNEL_0, &raw) != ESP_OK || raw < 0 || raw >= 4095 ||
+        adc_cali_raw_to_voltage(calibration_, raw, &mv) != ESP_OK || mv < 0 || mv > 1050) {
+      count_ = near_zero_count_ = -1;
       publish_state(NAN); return;
     }
+    // Require all 48 IDF conversions in range. A valid zero code can help
+    // identify an open input but invalidates the voltage and raw statistics.
+    if (mv > NEAR_ZERO_MV) near_zero_count_ = -1;
+    else if (near_zero_count_ >= 0) ++near_zero_count_;
+    if (raw == 0 || mv == 0) { count_ = -1; valid = false; }
     if (count_ >= 0) {
       if (raw < minimum_) minimum_ = raw;
       if (raw > maximum_) maximum_ = raw;
@@ -48,6 +55,6 @@ void BatteryADC::update() {
     }
     total += mv;
   }
-  publish_state(total / 16000.0f);
+  publish_state(valid ? total / 16000.0f : NAN);
 }
 }

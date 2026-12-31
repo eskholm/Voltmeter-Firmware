@@ -26,7 +26,7 @@ struct ConsumerIO {
  std::function<float()> adc,voltage,temperature;
  std::function<void(bool)> isolate,beep,led,charging;
  std::function<void()> temperature_start,temperature_stop,display_off;
- std::function<bool()> temperature_pending,display_pending,station,subscribed,usb_connected,pending_boot;
+ std::function<bool()> temperature_pending,display_pending,station,subscribed,usb_connected,pending_boot,input_near_zero;
  std::function<void()> check_firmware,diagnostics,apply_hardware;
  std::function<void(const char *)> show_event;
  std::function<void(float)> display;
@@ -109,6 +109,9 @@ class ConsumerRuntime {
   usb_setup_pending_=wifi_enabled()&&cold_&&saved&&!paired_&&!button_pending_;
   if(cold_)show("InIt");
   if(io.pending_boot&&io.pending_boot()&&saved){show_requested_=true;force_sample_=true;}
+  // Only a new power-on can start unattended bench configuration. Timer
+  // wakes, fault resets and the post-OTA verification path do not qualify.
+  bench_boot_=esp_reset_reason()==ESP_RST_POWERON&&wifi_enabled()&&!button_pending_&&!show_requested_;
   initialized_=true;
  }
  void tick() {
@@ -151,13 +154,19 @@ class ConsumerRuntime {
     usb_setup_pending_=false;
     if(!button_pending_&&!manual_display_&&!portal_&&io.usb_connected())portal_network_=true;
    }
-   if(manual_display_){if(io.usb_connected()||(std::isfinite(io.voltage())&&io.voltage()>=LOCAL_SOUND_MIN_V))io.display(io.voltage());manual_display_=false;}
+   if(bench_boot_){
+    bench_boot_=false;
+    if(near_zero_&&!button_pending_&&!portal_&&!portal_network_&&voltmeter_has_saved_wifi())
+     bench_request_=show_requested_=true;
+   }
+   if(manual_display_){if(near_zero_||io.usb_connected()||(std::isfinite(io.voltage())&&io.voltage()>=LOCAL_SOUND_MIN_V))io.display(io.voltage());manual_display_=false;}
    if(io.display_pending()){fresh_ready_=true;return;}
    const bool exceptional=voltmeter_alarm_runtime.exceptional;
    const bool requested=show_requested_;
-   show_requested_=false;
-   if(((!portal_&&(requested||(wifi_enabled()&&(charging_||scheduled_pending_||exceptional))))||portal_network_)&&(supply_allows_transmit(io.voltage())||(portal_network_&&io.usb_connected()))&&voltmeter_has_saved_wifi()) {
-    voltmeter_alarm_runtime.exceptional=false;start_network(now,requested);return;
+   const bool bench=requested&&bench_request_&&near_zero_;
+   bench_request_=show_requested_=false;
+   if(((!portal_&&(requested||(wifi_enabled()&&(charging_||scheduled_pending_||exceptional))))||portal_network_)&&(network_power()||bench)&&voltmeter_has_saved_wifi()) {
+    voltmeter_alarm_runtime.exceptional=false;start_network(now,requested,bench);return;
    }
    if(!portal_&&!wifi_enabled()&&ble_enabled()&&(requested||scheduled_pending_||exceptional)&&supply_allows_transmit(io.voltage())){
     publish_transports(now);
@@ -228,7 +237,7 @@ class ConsumerRuntime {
  }
  bool remote_show(){
   if(!editable()||network_!=3||!session_end_||portal_||pairing_||busy()||result_until_||
-     io.display_pending()||!supply_allows_transmit(io.voltage()))return false;
+     io.display_pending()||!network_power())return false;
   manual_display_=true;
   if(!sample_phase_)force_sample_=true;
   return true;
@@ -329,6 +338,13 @@ class ConsumerRuntime {
  std::string feedback_{"Ready"};Pattern pattern_{};ButtonPress press_{};
  static constexpr uint64_t FIRST_HA_MS=15ULL*60*1000, NORMAL_HA_MS=6000, REPORT_CONTROL_MS=2000;
  bool paired_{},pairing_{},cold_{},usb_setup_pending_{},show_network_{};
+ bool near_zero_{},bench_boot_{},bench_request_{},bench_session_{},bench_cfg_{};
+ bool setup_power() const {
+  return supply_allows_transmit(io.voltage())||io.usb_connected()||(bench_cfg_&&near_zero_);
+ }
+ bool network_power() const {
+  return supply_allows_transmit(io.voltage())||(portal_network_&&setup_power())||(bench_session_&&near_zero_);
+ }
  static constexpr uint64_t SHOW_MS=600000, LIVE_SAMPLE_MS=60000;
  bool show_requested_{},charging_{},code_used_{};
  uint64_t manual_end_{},ble_report_end_{},update_check_end_{};
@@ -397,11 +413,12 @@ class ConsumerRuntime {
    manual_display_=true;
    if(!sample_phase_)force_sample_=true;
    if(network_>=1&&network_<=3)start_session(now);
-   else show_requested_=true;
+   else bench_request_=show_requested_=true;
   }
  }
  void open_portal(uint64_t now) {
-  show_requested_=false;
+  bench_cfg_=physical_cfg_||bench_boot_;
+  bench_boot_=bench_request_=show_requested_=false;
   if(network_)stop_network(false);
   pairing_=usb_setup_pending_=show_network_=false;result_until_=0;
   portal_network_=wifi_saved_queued_=manual_display_=false;
@@ -412,7 +429,7 @@ class ConsumerRuntime {
  }
  uint64_t portal_start_at_{};
  void start_portal_radio() {
-  if(!supply_allows_transmit(io.voltage())&&!io.usb_connected()){feedback_="Configuration radio unavailable at this supply voltage; use USB";portal_=false;io.display_off();return;}
+  if(!setup_power()){feedback_="Configuration radio unavailable at this supply voltage; use USB";close_portal();return;}
   auto *wifi=esphome::wifi::global_wifi_component;
   auto ap=wifi->get_ap();auto mac=esphome::get_mac_address();ap.set_ssid("Voltmeter-"+mac.substr(mac.size()-6));wifi->set_ap(ap);
   voltmeter_begin_configuration();
@@ -422,6 +439,7 @@ class ConsumerRuntime {
   }
  }
  void close_portal() {
+  bench_cfg_=false;
   result_until_=0;pairing_=show_network_=false;
   physical_cfg_=false;portal_=false;close_requested_=false;portal_start_at_=0;portal_sample_=fresh_report_=manual_display_=initial_setup_=wifi_saved_queued_=false;force_sample_=voltmeter_alarm_runtime.refresh_pending;sample_phase_=0;
   if(portal_service.close)portal_service.close();
@@ -438,6 +456,11 @@ class ConsumerRuntime {
   if(sample_phase_==1){first_=io.adc();sample_phase_=2;sample_at_=now+250;return;}
   if(sample_phase_==2){second_=io.adc();sample_phase_=3;sample_at_=now+250;return;}
   float v=median_voltage(first_,second_,io.adc());io.isolate(true);io.temperature_stop();sample_phase_=0;
+  // Use the entire untrimmed window, never NaN alone. A missing input is
+  // unavailable even if a stored calibration would lift it into range.
+  near_zero_=io.input_near_zero&&io.input_near_zero();
+  if(near_zero_)v=NAN;
+  else bench_session_=bench_cfg_=false;  // A later loss of input is not a new setup request.
   auto result=measured(voltmeter_schedule,voltmeter_battery_state,voltmeter_alarm_runtime,now,v,sample_mode_,settings);
   voltmeter_alarm_runtime.refresh_pending=false;
   io.publish(v,result.valid,result.low,result.critical,voltmeter_alarm_runtime.sequence);if(io.publish_mode)io.publish_mode();fresh_ready_=true;
@@ -445,7 +468,7 @@ class ConsumerRuntime {
   update_charging(v,now);
   if(session_end_){
    if(manual_display_){
-    if(io.usb_connected()||(std::isfinite(v)&&v>=LOCAL_SOUND_MIN_V))io.display(v);
+    if(near_zero_||io.usb_connected()||(std::isfinite(v)&&v>=LOCAL_SOUND_MIN_V))io.display(v);
     manual_display_=false;
    }
    // The BLE copy is useful even during a temporary HA outage.
@@ -454,9 +477,10 @@ class ConsumerRuntime {
    if(network_==3&&io.subscribed())voltmeter_alarm_runtime.exceptional=false;
    fresh_ready_=false;
   }
-  if(network_&&network_!=4&&!supply_allows_transmit(v)&&!(portal_network_&&io.usb_connected())){feedback_="Radio stopped: supply below10.4V or invalid measurement";io.display_off();result_until_=0;stop_network(true);}
+  if(portal_&&!portal_start_at_&&!network_&&!setup_power()){close_portal();return;}
+  if(network_&&network_!=4&&!network_power()){feedback_="Radio stopped: supply below10.4V or invalid measurement";io.display_off();result_until_=0;stop_network(true);}
  }
- void start_network(uint64_t now,bool requested) {
+ void start_network(uint64_t now,bool requested,bool bench) {
   auto *wifi=esphome::wifi::global_wifi_component;
   esphome::wifi::SavedWifiSettings saved{};
   auto pref=esphome::global_preferences->make_preference<esphome::wifi::SavedWifiSettings>(88491487UL,true);
@@ -467,6 +491,8 @@ class ConsumerRuntime {
   pairing_=portal_network_&&!paired_;
   show_network_=!requested&&(portal_network_||cold_);
   if(requested||(charging_&&wifi_enabled()&&!portal_network_))start_session(now,requested);
+  bench_session_=bench;
+  if(bench)code_used_=true;  // Require a new SHOW before an OTA PIN if a battery is added.
   result_until_=0;shown_minutes_=0;
   if(pairing_){
    // A Wi-Fi save in the last second of CFG must still get a full attempt.
@@ -485,7 +511,7 @@ class ConsumerRuntime {
  bool restore_after_disconnect_{},wifi_saved_queued_{};
  void stop_network(bool restore) {
   if(portal_service.lan)portal_service.lan(false);
-  manual_end_=session_end_=0;led_on_=false;
+  manual_end_=session_end_=0;led_on_=bench_session_=false;
   voltmeter_request_api_disconnect();network_=4;network_at_=voltmeter_now_ms();restore_after_disconnect_=restore;io.led(false);
  }
  void finish_disconnect() {

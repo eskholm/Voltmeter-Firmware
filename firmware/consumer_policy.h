@@ -58,6 +58,9 @@ inline Decision measured(Schedule &s,PolicyState &p,AlarmRuntime &r,uint64_t now
   return d; // Measure/display/report normally; no arbitrary profile or retry wake loop.
  }
  if(!d.valid){
+  // Keep the active profile in RTC even if J1 has never been connected.
+  // Otherwise begin() sees a profile change and restarts the retries on every wake.
+  if(!p.nominal&&operational_mode(cfg.mode)&&nominal==cfg.mode)p.nominal=cfg.mode;
   // Break a qualifying run, preserve confirmed alarms, retry at2s at most3 times.
   p.low_samples=p.critical_samples=0;
   if(r.invalid_retries<3){++r.invalid_retries;s.confirmation_ms=now+2000;}else s.confirmation_ms=0;
