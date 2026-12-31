@@ -558,6 +558,7 @@ number:
       - lambda: voltmeter::consumer.edit_hardware(voltmeter::HIGH_DEG, x);
   - platform: template
     id: hw_sleep_ua
+    disabled_by_default: true
     name: "Model sleep current"
     entity_category: config
     update_interval: never
@@ -570,6 +571,7 @@ number:
       - lambda: voltmeter::consumer.edit_hardware(voltmeter::SLEEP_UA, x);
   - platform: template
     id: hw_awake_ua
+    disabled_by_default: true
     name: "Model awake baseline"
     entity_category: config
     update_interval: never
@@ -582,6 +584,7 @@ number:
       - lambda: voltmeter::consumer.edit_hardware(voltmeter::AWAKE_UA, x);
   - platform: template
     id: hw_wifi_ua
+    disabled_by_default: true
     name: "Model Wi-Fi increment"
     entity_category: config
     update_interval: never
@@ -594,6 +597,7 @@ number:
       - lambda: voltmeter::consumer.edit_hardware(voltmeter::WIFI_UA, x);
   - platform: template
     id: hw_ble_ua
+    disabled_by_default: true
     name: "Model BLE increment"
     entity_category: config
     update_interval: never
@@ -606,6 +610,7 @@ number:
       - lambda: voltmeter::consumer.edit_hardware(voltmeter::BLE_UA, x);
   - platform: template
     id: hw_display_ua
+    disabled_by_default: true
     name: "Model display increment"
     entity_category: config
     update_interval: never
@@ -618,6 +623,7 @@ number:
       - lambda: voltmeter::consumer.edit_hardware(voltmeter::DISPLAY_UA, x);
   - platform: template
     id: hw_buzzer_ua
+    disabled_by_default: true
     name: "Model buzzer increment"
     entity_category: config
     update_interval: never
@@ -710,12 +716,14 @@ button:
 sensor:
   - platform: template
     id: report_counter
+    disabled_by_default: true
     name: Report counter
     entity_category: diagnostic
     force_update: true
     update_interval: never
   - platform: template
     id: report_sequence
+    disabled_by_default: true
     name: Measurement counter
     entity_category: diagnostic
     force_update: true
@@ -745,6 +753,7 @@ sensor:
     update_interval: never
   - platform: chip_temperature
     id: esp32_chip_temperature
+    disabled_by_default: true
     name: ESP32 chip temperature
     entity_category: diagnostic
     force_update: true
@@ -753,6 +762,7 @@ sensor:
 
   - platform: template
     id: diag_adc_mean
+    disabled_by_default: true
     name: "ADC raw mean"
     entity_category: diagnostic
     update_interval: never
@@ -760,6 +770,7 @@ sensor:
     unit_of_measurement: "counts"
   - platform: template
     id: diag_adc_min
+    disabled_by_default: true
     name: "ADC raw minimum"
     entity_category: diagnostic
     update_interval: never
@@ -767,6 +778,7 @@ sensor:
     unit_of_measurement: "counts"
   - platform: template
     id: diag_adc_max
+    disabled_by_default: true
     name: "ADC raw maximum"
     entity_category: diagnostic
     update_interval: never
@@ -774,6 +786,7 @@ sensor:
     unit_of_measurement: "counts"
   - platform: template
     id: diag_adc_span
+    disabled_by_default: true
     name: "ADC raw peak to peak"
     entity_category: diagnostic
     update_interval: never
@@ -781,6 +794,7 @@ sensor:
     unit_of_measurement: "counts"
   - platform: template
     id: diag_adc_sd
+    disabled_by_default: true
     name: "ADC raw standard deviation"
     entity_category: diagnostic
     update_interval: never
@@ -788,6 +802,7 @@ sensor:
     unit_of_measurement: "counts"
   - platform: template
     id: diag_rssi
+    disabled_by_default: true
     name: "Wi-Fi signal"
     entity_category: diagnostic
     update_interval: never
@@ -795,12 +810,14 @@ sensor:
     unit_of_measurement: "dBm"
   - platform: template
     id: diag_channel
+    disabled_by_default: true
     name: "Wi-Fi channel"
     entity_category: diagnostic
     update_interval: never
     accuracy_decimals: 0
   - platform: template
     id: diag_power
+    disabled_by_default: true
     name: "Wi-Fi driver TX limit"
     entity_category: diagnostic
     update_interval: never
@@ -808,6 +825,7 @@ sensor:
     unit_of_measurement: "dBm"
   - platform: template
     id: diag_join
+    disabled_by_default: true
     name: "Wi-Fi connection time"
     entity_category: diagnostic
     update_interval: never
@@ -815,6 +833,7 @@ sensor:
     unit_of_measurement: "ms"
   - platform: template
     id: diag_heap
+    disabled_by_default: true
     name: "Free heap"
     entity_category: diagnostic
     update_interval: never
@@ -822,6 +841,7 @@ sensor:
     unit_of_measurement: "B"
   - platform: template
     id: diag_model
+    disabled_by_default: true
     name: "Estimated average current"
     entity_category: diagnostic
     update_interval: never
@@ -829,6 +849,7 @@ sensor:
     unit_of_measurement: "mA"
   - platform: template
     id: diag_awake_s
+    disabled_by_default: true
     name: "Total awake time"
     entity_category: diagnostic
     update_interval: never
@@ -836,6 +857,7 @@ sensor:
     unit_of_measurement: "s"
   - platform: template
     id: diag_sleep_s
+    disabled_by_default: true
     name: "Estimated deep sleep time"
     entity_category: diagnostic
     update_interval: never
@@ -843,6 +865,7 @@ sensor:
     unit_of_measurement: "s"
   - platform: template
     id: diag_previous_awake_s
+    disabled_by_default: true
     name: "Previous awake time"
     entity_category: diagnostic
     update_interval: never
@@ -850,6 +873,7 @@ sensor:
     unit_of_measurement: "s"
   - platform: template
     id: diag_previous_sleep_s
+    disabled_by_default: true
     name: "Previous deep sleep time"
     entity_category: diagnostic
     update_interval: never
@@ -857,6 +881,7 @@ sensor:
     unit_of_measurement: "s"
   - platform: template
     id: diag_wifi_s
+    disabled_by_default: true
     name: "Wi-Fi enabled time"
     entity_category: diagnostic
     update_interval: never
@@ -864,6 +889,7 @@ sensor:
     unit_of_measurement: "s"
   - platform: template
     id: diag_ble_s
+    disabled_by_default: true
     name: "BLE advertising and setup time"
     entity_category: diagnostic
     update_interval: never
@@ -871,6 +897,7 @@ sensor:
     unit_of_measurement: "s"
   - platform: template
     id: diag_display_s
+    disabled_by_default: true
     name: "Display time"
     entity_category: diagnostic
     update_interval: never
@@ -878,6 +905,7 @@ sensor:
     unit_of_measurement: "s"
   - platform: template
     id: diag_buzzer_s
+    disabled_by_default: true
     name: "Buzzer time"
     entity_category: diagnostic
     update_interval: never
@@ -885,24 +913,28 @@ sensor:
     unit_of_measurement: "s"
   - platform: template
     id: diag_wakes
+    disabled_by_default: true
     name: "Deep sleep wakes"
     entity_category: diagnostic
     update_interval: never
     accuracy_decimals: 0
   - platform: template
     id: diag_wifi_failures
+    disabled_by_default: true
     name: "Wi-Fi failures"
     entity_category: diagnostic
     update_interval: never
     accuracy_decimals: 0
   - platform: template
     id: diag_ha_failures
+    disabled_by_default: true
     name: "HA failures"
     entity_category: diagnostic
     update_interval: never
     accuracy_decimals: 0
   - platform: template
     id: diag_min_v
+    disabled_by_default: true
     name: "Minimum battery voltage"
     entity_category: diagnostic
     update_interval: never
@@ -910,6 +942,7 @@ sensor:
     unit_of_measurement: "V"
   - platform: template
     id: diag_max_v
+    disabled_by_default: true
     name: "Maximum battery voltage"
     entity_category: diagnostic
     update_interval: never
@@ -917,6 +950,7 @@ sensor:
     unit_of_measurement: "V"
   - platform: template
     id: diag_min_c
+    disabled_by_default: true
     name: "Minimum board temperature"
     entity_category: diagnostic
     update_interval: never
@@ -924,6 +958,7 @@ sensor:
     unit_of_measurement: "°C"
   - platform: template
     id: diag_max_c
+    disabled_by_default: true
     name: "Maximum board temperature"
     entity_category: diagnostic
     update_interval: never
@@ -931,6 +966,7 @@ sensor:
     unit_of_measurement: "°C"
   - platform: template
     id: diag_duty_percent
+    disabled_by_default: true
     name: "Awake duty cycle"
     entity_category: diagnostic
     update_interval: never
@@ -940,46 +976,55 @@ sensor:
 text_sensor:
   - platform: template
     id: diag_bssid
+    disabled_by_default: true
     name: "Wi-Fi BSSID"
     entity_category: diagnostic
     update_interval: never
   - platform: template
     id: diag_ip
+    disabled_by_default: true
     name: "Wi-Fi IP"
     entity_category: diagnostic
     update_interval: never
   - platform: template
     id: diag_ps
+    disabled_by_default: true
     name: "Wi-Fi driver power save"
     entity_category: diagnostic
     update_interval: never
   - platform: template
     id: diag_pm
+    disabled_by_default: true
     name: "CPU policy at report"
     entity_category: diagnostic
     update_interval: never
   - platform: template
     id: diag_reset
+    disabled_by_default: true
     name: "Reset reason"
     entity_category: diagnostic
     update_interval: never
   - platform: template
     id: diag_wake
+    disabled_by_default: true
     name: "Wake reason"
     entity_category: diagnostic
     update_interval: never
   - platform: template
     id: diag_watch
+    disabled_by_default: true
     name: "TMP112 previous sleep alert"
     entity_category: diagnostic
     update_interval: never
   - platform: template
     id: mode_consistency
+    disabled_by_default: true
     name: Mode consistency
     entity_category: diagnostic
     update_interval: never
   - platform: template
     id: device_label
+    disabled_by_default: true
     name: Device label
     entity_category: diagnostic
     update_interval: never
@@ -991,6 +1036,7 @@ text_sensor:
 binary_sensor:
   - platform: template
     id: usb_host
+    disabled_by_default: true
     name: USB host connected
     entity_category: diagnostic
   - platform: template
@@ -999,6 +1045,7 @@ binary_sensor:
     device_class: battery_charging
   - platform: template
     id: monitoring_configured
+    disabled_by_default: true
     name: Monitoring configured
     entity_category: diagnostic
   - platform: gpio
@@ -1026,6 +1073,7 @@ binary_sensor:
     entity_category: diagnostic
   - platform: template
     id: chip_temperature_valid
+    disabled_by_default: true
     name: Chip temperature valid
     entity_category: diagnostic
 

@@ -37,6 +37,16 @@ two 150 ms tones separated by 150 ms. Short uses 100 ms pulses and gaps.
 Triple critical adds a third 150 ms pulse for critical alarms. The supply
 gates remain 10.4 V for ordinary radio traffic and 8 V for local alarms.
 
+## Home Assistant defaults
+
+New installations enable eight sensors by default. These cover battery voltage,
+TMP112 board temperature, battery mode, inferred charging, low and critical
+battery alarms, and the validity of voltage and temperature readings. The other
+42 sensors and six current model inputs are disabled by default. Enable any of
+them on the ESPHome device page as needed, including the TMP112 previous sleep
+alert when using sleep monitoring. Existing registry choices survive firmware
+updates. Measurements, BTHome packets and local alarms are unchanged.
+
 ## Hardware settings
 
 Home Assistant and the Hardware section of the portal use the same validated
