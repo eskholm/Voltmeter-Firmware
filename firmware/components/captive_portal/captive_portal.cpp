@@ -17,6 +17,7 @@
 #include "esp_wifi.h"
 #include "esp_timer.h"
 #include "esp_system.h"
+#include <charconv>
 
 namespace esphome::captive_portal {
 
@@ -228,7 +229,7 @@ void CaptivePortal::handleRequest(AsyncWebServerRequest *req) {
 #endif
   if(lan_){
     const bool read=req->method()==HTTP_GET && (url==ESPHOME_F("/")||url==ESPHOME_F("/status"));
-    const bool write=req->method()==HTTP_POST && (url==ESPHOME_F("/settings/save")||url==ESPHOME_F("/temperature")||url==ESPHOME_F("/radio")||url==ESPHOME_F("/ota/code")||url==ESPHOME_F("/ota/write"));
+    const bool write=req->method()==HTTP_POST && (url==ESPHOME_F("/settings/save")||url==ESPHOME_F("/temperature")||url==ESPHOME_F("/radio")||url==ESPHOME_F("/hardware")||url==ESPHOME_F("/ota/code")||url==ESPHOME_F("/ota/write"));
     if(!read&&!write){req->send(404,"text/plain","Unavailable on LAN");return;}
     const auto origin=req->get_header("Origin");
     const auto host=req->get_header("Host");
@@ -293,6 +294,25 @@ void CaptivePortal::handleRequest(AsyncWebServerRequest *req) {
     this->reply_on_loop_(req,[this,session=token_,mode]() -> LoopReply {
       bool ok=active_&&session==token_&&voltmeter::portal_service.radio&&voltmeter::portal_service.radio(mode);
       return {ok?200:503,ok?"Radio mode saved":"Radio mode not saved"};
+    });return;
+  }
+  if(url==ESPHOME_F("/hardware")&&req->method()==HTTP_POST){
+    auto integer=[](const std::string &text,auto &out){
+      if(text.empty()||text.size()>7)return false;
+      const auto end=text.data()+text.size();
+      const auto result=std::from_chars(text.data(),end,out);
+      return result.ec==std::errc{}&&result.ptr==end;
+    };
+    unsigned key{};
+    int value{};
+    if(!integer(req->arg("key"),key)||!integer(req->arg("value"),value)){
+      req->send(400,"text/plain","Invalid hardware setting");return;
+    }
+    this->reply_on_loop_(req,[this,session=token_,key,value]() -> LoopReply {
+      if(!active_||session!=token_)return {403,"Configuration closed"};
+      if(upload_.armed()||upload_.pending_reboot())return {409,"Firmware update in progress"};
+      bool ok=voltmeter::portal_service.hardware&&voltmeter::portal_service.hardware(key,value);
+      return {ok?200:409,ok?"Hardware setting saved":"Hardware setting not saved. Check the range and step."};
     });return;
   }
   if(url==ESPHOME_F("/temperature")&&req->method()==HTTP_POST){

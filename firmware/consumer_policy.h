@@ -74,7 +74,7 @@ inline Decision measured(Schedule &s,PolicyState &p,AlarmRuntime &r,uint64_t now
  return d;
 }
 struct Pattern {Alarm playing{Alarm::NORMAL};uint64_t started{};bool active{};};
-inline bool sound_tick(Schedule &s,const PolicyState &p,const AlarmRuntime &r,Pattern &pattern,uint64_t now,const UserSettings &cfg) {
+inline bool sound_tick(Schedule &s,const PolicyState &p,const AlarmRuntime &r,Pattern &pattern,uint64_t now,const UserSettings &cfg,unsigned style=0) {
  const auto state=alarm(p);
  // Radio floor10.4V is deliberately separate from the conservative local8V floor.
  const bool voltage_ok=std::isfinite(r.last_voltage)&&r.last_voltage>=LOCAL_SOUND_MIN_V;
@@ -86,6 +86,15 @@ inline bool sound_tick(Schedule &s,const PolicyState &p,const AlarmRuntime &r,Pa
  if(!pattern.active&&s.beep_ms<=now){pattern={state,now,true};advance(s.beep_ms,now,state==Alarm::CRITICAL?3000:5000);}
  if(!pattern.active)return false;
  const auto elapsed=now-pattern.started;
+ // Preserve the five/three-second wake cadence for all local alarm styles.
+ if(style==1){
+  if(elapsed>=(state==Alarm::CRITICAL?300UL:100UL)){pattern.active=false;return false;}
+  return elapsed<100||elapsed>=200;
+ }
+ if(style==2&&state==Alarm::CRITICAL){
+  if(elapsed>=750){pattern.active=false;return false;}
+  return elapsed%300<150;
+ }
  const auto end=state==Alarm::CRITICAL?450:150;
  if(elapsed>=static_cast<uint64_t>(end)){pattern.active=false;return false;}
  return elapsed<150||(state==Alarm::CRITICAL&&elapsed>=300);

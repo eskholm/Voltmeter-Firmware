@@ -28,7 +28,10 @@ using namespace voltmeter;
 static auto &radio=esphome::wifi::wifi;
 static auto &nvs=esphome::records;
 static void reset(bool fresh=true) {
-  if(fresh) { nvs.clear(); esphome::setting_writes=0; esphome::sync_count=0; fake_ms=100000; }
+  if(fresh) {
+    nvs.clear();esphome::setting_writes=0;esphome::sync_count=0;fake_ms=100000;
+    voltmeter_show_events=0;hw={};radio_mode=RadioMode::BOTH;
+  }
   settings={}; esphome::save_fail=esphome::sync_fail=false;
   radio={}; levels.clear(); levels[5]=1; arms.clear(); guard_us=0;
   voltmeter_initial_portal_attempted=false; voltmeter_report_sequence=0;
@@ -474,7 +477,150 @@ static void managed_ota_gate(){
   d.rt.end_remote_update();assert(portal_service.update_power());
   std::cout<<"PASS managed OTA requires awake session and excludes simultaneous local OTA.\n";
 }
+static void hardware_controls(){
+  reset();configure_battery();save_wifi();assert(mark_ha_paired());
+  const auto original=nvs;
+  Device d(false,false);
+  int applied=0,published=0;
+  d.rt.io.apply_hardware=[&](){++applied;};
+  d.rt.io.publish_settings=[&](){++published;};
+  assert(hw.valid()&&hw[BRIGHTNESS]==25&&hw[SEGMENT_MA]==15&&hw[PAGE_SECONDS]==3);
+  assert(hw[SLEEP_WATCH]==0&&hw[BLE_DURATION]==2000&&std::string(hw.choice(WIFI_PS))=="LIGHT");
+  assert(!d.rt.edit_hardware(BRIGHTNESS,50));
+  d.station=true;d.run(1000);
+  assert(!d.rt.edit_hardware(BRIGHTNESS,50));
+  d.ha=true;d.run(100);
+  assert(!d.rt.remote_show()); // Short scheduled subscription, no live session.
+  const auto writes=esphome::setting_writes;
+  assert(!d.rt.edit_hardware(BRIGHTNESS,0)&&!d.rt.edit_hardware(BRIGHTNESS,101));
+  assert(!d.rt.edit_hardware(BRIGHTNESS,12.5f)&&!d.rt.edit_hardware(TONE_HZ,NAN));
+  assert(!d.rt.edit_hardware(SEGMENT_MA,9)&&!d.rt.edit_hardware(BLE_DURATION,5001));
+  assert(!d.rt.edit_choice(WIFI_PS,"bad")&&!d.rt.edit_hardware(CONTROL_COUNT,0));
+  assert(!portal_service.hardware(CONTROL_COUNT,0)&&!d.rt.edit_choice(CONTROL_COUNT,"HIGH"));
+  esphome::save_fail=true;
+  assert(!d.rt.edit_hardware(BRIGHTNESS,50));esphome::save_fail=false;
+  assert(nvs==original&&applied==0&&hw[BRIGHTNESS]==25);
+  const auto before=published;
+  assert(d.rt.edit_hardware(BRIGHTNESS,50)&&d.rt.edit_choice(WIFI_PS,"HIGH"));
+  assert(d.rt.edit_choice(SLEEP_WATCH,"Enabled")&&portal_service.hardware(BLE_DBM,-9));
+  assert(applied==4&&published>=before+4&&esphome::setting_writes==writes+4);
+  assert(d.rt.edit_hardware(BRIGHTNESS,50)&&esphome::setting_writes==writes+4);
+  assert(d.rt.status().find("\"hardware\":"+hardware_json())!=std::string::npos);
+  d.to_sleep(4000);
+  assert(nvs.size()==original.size()+1&&nvs.count(0x564d4857UL));
+  for(const auto &[key,value]:original)assert(nvs.at(key)==value);
+  reset(false);hw={};
+  Device wake(false,false);
+  assert(hw[BRIGHTNESS]==50&&hw[SLEEP_WATCH]==1&&hw[BLE_DBM]==-9);
+  assert(std::string(hw.choice(WIFI_PS))=="HIGH");
+  // An invalid persisted value invalidates the record, without periodic rewrites.
+  nvs[0x564d4857UL].assign(sizeof(HardwareSettings),0);
+  const auto corrupt=nvs;load_hardware();
+  assert(hw.valid()&&hw[BRIGHTNESS]==25&&hw[SLEEP_WATCH]==0&&hw[BLE_DBM]==3);
+  assert(nvs==corrupt&&esphome::setting_writes==writes+4);
+  std::cout<<"PASS hardware controls, limits, choice validation, failed save, isolated NVS, reload and invalid-record fallback.\n";
+}
+static void remote_display(){
+  reset();configure_battery();save_wifi();assert(mark_ha_paired());activity.begin(fake_ms,false);
+  Device d(false,false);
+  std::vector<std::string> events;
+  int diagnostics=0;
+  d.rt.io.show_event=[&](const char *name){events.emplace_back(name);};
+  d.rt.io.diagnostics=[&](){++diagnostics;};
+  assert(!d.rt.remote_show()&&!d.rt.idle_online());
+  levels[5]=0;d.run(100);levels[5]=1;d.run(1000);
+  assert(events.empty()&&d.rt.radio_starting()&&!d.rt.remote_show());
+  d.station=true;d.run(100);
+  assert(events.empty()&&!d.rt.remote_show()&&d.rt.connection_ms()>0);
+  d.ha=true;d.run(100);
+  assert(d.rt.idle_online()&&diagnostics==1&&events==std::vector<std::string>{"single_press"});
+  bool pending=true;
+  d.rt.io.display_pending=[&](){return pending;};
+  assert(!d.rt.remote_show());pending=false;
+  const float good=d.voltage;
+  d.voltage=10.39f;assert(!d.rt.remote_show());d.voltage=good;
+  bool uploading=true;
+  portal_service.upload_busy=[&](){return uploading;};
+  assert(d.rt.busy()&&!d.rt.remote_show()&&!d.rt.edit_hardware(BRIGHTNESS,50));
+  levels[5]=0;d.run(100);levels[5]=1;d.run(200);
+  assert(events.size()==1);uploading=false;
+  d.ha=false;d.run(300);assert(!d.rt.remote_show());
+  d.ha=true;d.run(100);d.station=false;d.run(300);d.station=true;d.run(100);
+  const auto stats=activity.snapshot(fake_ms);
+  assert(stats.wifi_failures==1&&stats.ha_failures==1&&diagnostics==3&&events.size()==1);
+  float displayed=NAN;
+  d.rt.io.display=[&](float v){displayed=v;};
+  d.supply=12.52f;
+  const auto phase=voltmeter_schedule.next_ms;
+  assert(d.rt.remote_show());
+  d.run(500);assert(std::isnan(displayed)); // Fresh acquisition, never the cached 12.8 V.
+  d.run(200);assert(displayed==d.supply&&diagnostics==4&&events.size()==1);
+  assert(voltmeter_schedule.next_ms==phase);
+  assert(portal_service.display_code(1111)&&!d.rt.remote_show());
+  assert(d.shown=="1111");d.run(60100);
+  assert(d.rt.begin_remote_update()&&!d.rt.remote_show()&&!d.rt.edit_hardware(BRIGHTNESS,50));
+  d.rt.end_remote_update();
+  std::cout<<"PASS remote SHOW fresh acquisition, session, subscription, voltage, busy, PIN and OTA guards, diagnostics and failure counts.\n";
+}
+static void deferred_gestures(){
+  reset();configure_battery();save_wifi();assert(mark_ha_paired());
+  Device d(false,false);std::vector<std::string> events;
+  auto capture=[&](const char *s){events.emplace_back(s);};
+  d.rt.io.show_event=capture;
+  assert(!d.rt.ble_setup_allowed());
+  levels[5]=0;d.run(100);levels[5]=1;d.run(1000);
+  levels[5]=0;d.wait_for("CFG",11000);levels[5]=1;d.run(3200);
+  assert(events.empty()&&d.rt.ble_setup_allowed()&&!d.rt.remote_show());
+  const float good=d.voltage;
+  d.voltage=NAN;assert(!d.rt.ble_setup_allowed());d.voltage=good;
+  assert(d.rt.action("done")&&!d.rt.ble_setup_allowed());d.to_sleep();
+  assert(events.empty());
+  fake_ms=voltmeter_schedule.next_ms;
+  Device wake(false,false);wake.rt.io.show_event=capture;
+  wake.station=true;wake.run(1100);assert(events.empty());
+  wake.ha=true;wake.run(1000);
+  assert(events==std::vector<std::string>({"single_press","long_press"}));
+  wake.to_sleep();
+  fake_ms=voltmeter_schedule.next_ms;
+  Device again(false,false);again.rt.io.show_event=capture;
+  again.station=again.ha=true;again.to_sleep();assert(events.size()==2);
+  reset();Device setup;setup.wait_for("CFG");setup.run(3800);
+  assert(!setup.rt.ble_setup_allowed()); // Automatic provisioning lacks physical consent.
+  std::cout<<"PASS physical CFG gate and delayed short/long SHOW events delivered once on a later subscribed wake.\n";
+}
+static void ble_windows(){
+  for(auto duration:{1000,2500,5000}){
+    reset();configure_battery();save_wifi();assert(mark_ha_paired());
+    assert(save_radio_mode(RadioMode::BLE)&&change_hardware(BLE_DURATION,duration));
+    const auto writes=esphome::setting_writes;
+    Device d(false,false);Instant advertised=0;
+    d.rt.io.publish_report=[&](uint32_t){assert(!advertised);advertised=fake_ms;};
+    d.to_sleep();
+    assert(advertised&&fake_ms==advertised+duration+200+10); // Final 10 ms simulator step.
+    assert(!radio.enabled&&radio.enables==0&&esphome::setting_writes==writes);
+  }
+  std::cout<<"PASS BLE-only 1/2.5/5 s advertising deadlines plus 200 ms, no Wi-Fi or periodic NVS changes.\n";
+}
+static void buzzer_patterns(){
+  UserSettings cfg;cfg.mode=12;cfg.audible=1;
+  for(unsigned style:{1U,2U})for(bool critical:{false,true}){
+    PolicyState state{};state.low=true;state.critical=critical;
+    AlarmRuntime measurements{};measurements.last_voltage=critical?10.f:11.f;
+    Schedule schedule{};Pattern pattern{};
+    const unsigned period=critical?3000:5000;
+    for(unsigned t=0;t<=period;++t){
+      const auto phase=t%period;
+      const bool expected=style==1?(phase<100||(critical&&phase>=200&&phase<300)):
+          (phase<150||(critical&&((phase>=300&&phase<450)||(phase>=600&&phase<750))));
+      assert(sound_tick(schedule,state,measurements,pattern,10000+t,cfg,style)==expected);
+    }
+    measurements.last_voltage=7.9f;
+    assert(!sound_tick(schedule,state,measurements,pattern,10001+period,cfg,style)&&!pattern.active);
+  }
+  std::cout<<"PASS short and triple-critical buzzer patterns, warning/critical cadence and low-supply cutoff.\n";
+}
 int main() {
+  hardware_controls();remote_display();deferred_gestures();ble_windows();buzzer_patterns();
   scheduled_controls();firmware_window();beacon_test();radio_modes();managed_ota_gate();
   minute_reports(false);minute_reports(true);
   show_controls();charging_session(12);charging_session(24);show_to_charge();

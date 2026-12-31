@@ -9,12 +9,15 @@ class Element {
  add(option){this.options.push(option);}
 }
 const ids={};for(const id of ['feedback','status','identity','settings','wifi','networks','scan','radio','radio-mode','trim','offset','provision','maintenance','ota','getcode','pin','image','upgrade','install','progress','result','access','mode','mode-choice-note','battery-mode','mode-notice','profile12','profile24'])ids[id]=new Element();
+for(const id of ['hardware-panel','hardware','hw-key','hw-number','hw-choice','hw-range','hw-result','history'])ids[id]=new Element();
 for(const name of ['name','warning12','critical12','warning24','critical24','report_minutes','audible','mode'])ids.settings.elements[name]=new Element();
 ids.mode=ids.settings.elements.mode;
 for(const name of ['ssid','psk'])ids.wifi.elements[name]=new Element();
 const actions=['test','report','buzzer','defaults','done'].map(action=>Object.assign(new Element(),{dataset:{action}}));
 const calls=[],timers=new Map();let now=1000000,interval,confirmResult=true,statusFailure=false,saveFailure=false,scanFailure=false,nextTimer=0;
 const status={token:'session-token',device_name:'Car <A>',warning12:12,critical12:10.5,warning24:24,critical24:21,report_minutes:60,audible:true,voltage:12.65,temperature:2,valid:true,radio_mode:'Both',mode:'Unconfigured',mode_value:0,mode_mismatch:'Unconfigured',alarm:'Normal',revision:'git-sha',identifier:'AABBCC123456',wifi_connected:false,ha_connected:false,feedback:'Ready'};
+status.hardware=[['BLE TX power (dBm)',3,-12,9,3,[]],['Wi-Fi power save',1,0,2,1,['NONE','LIGHT','HIGH']]];
+status.history=[[60,12.432,null],[0,null,-1.5]];
 class FormData {
  constructor(form){this.rows=Object.entries(form.elements).filter(([name,e])=>name!=='audible'||e.checked).map(([name,e])=>[name,name==='audible'?'on':e.value]);}
  [Symbol.iterator](){return this.rows[Symbol.iterator]();}
@@ -29,6 +32,10 @@ const sandbox={document:{getElementById:id=>ids[id],querySelectorAll:()=>actions
   else if(path==='/config.json'){if(scanFailure)throw Error('scan unavailable');body=JSON.stringify({aps:[{}, {ssid:'Home Wi-Fi',rssi:-45},{ssid:'<img src=x>',rssi:-55}]});}
   else if(path==='/settings/save'){ok=!saveFailure;body=ok?'Settings saved':'Not saved. Critical + hysteresis must remain below Warning.';if(ok){status.mode_value=Number(options.body.get('mode'));status.mode=status.mode_value+'V';status.mode_mismatch='Uncertain';}}
   else if(path==='/radio'){status.radio_mode=options.body.get('mode');body='Radio mode saved';}
+  else if(path==='/hardware'){
+   ok=!saveFailure;body=ok?'Hardware setting saved':'Hardware setting not saved';
+   if(ok)status.hardware[options.body.get('key')][1]=Number(options.body.get('value'));
+  }
   else if(path==='/temperature')body='Temperature offset saved';
   else if(path==='/wifisave')body='Wi-Fi saved. Reconnect to the hotspot for results.';
   else if(path==='/action'){body='Action accepted';if(options.body.get('action')==='defaults')Object.assign(status,{device_name:'Voltmeter',warning12:12,critical12:10.5,warning24:24,critical24:21,report_minutes:60,audible:true,radio_mode:'Both',mode:'Unconfigured',mode_value:0,mode_mismatch:'Unconfigured'});}
@@ -42,6 +49,26 @@ await settle();await settle();
 assert.match(ids.status.textContent,/12\.65 V/);assert.match(ids.status.textContent,/2\.0 °C/);assert.match(ids.status.textContent,/Mode: Unconfigured/);assert.equal(ids['battery-mode'].textContent,'Unconfigured');assert.match(ids['mode-notice'].textContent,/alarms are disabled/);assert.equal(ids.settings.elements.mode.value,'','Factory-new UI must not preconfirm either mode');
 assert.equal(ids.settings.elements.name.value,'Car <A>');assert.equal(ids.settings.elements.audible.checked,true);
 assert.equal(ids.networks.options[2].text,'<img src=x> (-55 dBm)');assert(!calls.some(c=>c.path==='/api-key'));
+assert.match(ids.history.textContent,/0\s+—\s+-1\.50\n\s*60\s+12\.432\s+—/);
+const key=ids['hw-key'],num=ids['hw-number'],choice=ids['hw-choice'];
+assert.equal(key.options.length,2);assert.equal(num.value,'3');assert.equal(num.min,-12);assert.equal(num.step,3);
+assert(choice.hidden&&choice.disabled&&!num.disabled&&!num.hidden);
+for(const value of ['','-13','10','-11','0.5','2e0','1x']){
+ num.value=value;await ids.hardware.onsubmit(submit);
+ assert(!calls.some(c=>c.path==='/hardware'));
+}
+num.value='-9';num.oninput();await interval();assert.equal(num.value,'-9');
+await ids.hardware.onsubmit(submit);
+let hw=calls.filter(c=>c.path==='/hardware').at(-1);
+assert.equal(hw.options.method,'POST');
+assert.deepEqual(Object.fromEntries(hw.options.body),{key:'0',value:'-9',token:'session-token'});
+assert.equal(status.hardware[0][1],-9);assert.match(ids['hw-result'].textContent,/Hardware setting saved/);
+status.hardware[0][1]=6;await interval();assert.equal(num.value,'6','Refresh an unedited value changed through HA');
+key.value='1';key.onchange();assert(num.hidden&&num.disabled&&!choice.disabled&&!choice.hidden);
+assert.equal(choice.options[1].text,'LIGHT');assert.equal(choice.value,'1');
+choice.value='0';choice.onchange();saveFailure=true;await ids.hardware.onsubmit(submit);
+assert.match(ids['hw-result'].textContent,/not saved/);await interval();assert.equal(choice.value,'0');assert.equal(status.hardware[1][1],1);
+saveFailure=false;
 assert.equal(timers.size,0,'Successful requests cancel their bounded network timer');
 ids.networks.value='Home Wi-Fi';ids.networks.onchange();assert.equal(ids.wifi.elements.ssid.value,'Home Wi-Fi');
 // First setup requires an explicit operational mode. Unknown/internal0 modes cannot save.
@@ -83,5 +110,11 @@ assert.equal(status.radio_mode,'Bluetooth');
 assert.equal(ids.offset.value,-1.5);ids.offset.value='0.8';await ids.trim.onsubmit(submit);
 const trim=calls.find(c=>c.path==='/temperature');assert.equal(trim.options.body.get('offset'),'0.8');
 assert.equal(trim.options.body.get('token'),'session-token');
+key.value='1';key.onchange();choice.value='2';choice.onchange();await ids.hardware.onsubmit(submit);
+hw=calls.filter(c=>c.path==='/hardware').at(-1);
+assert.deepEqual(Object.fromEntries(hw.options.body),{key:'1',value:'2',token:'session-token'});
+assert.equal(status.hardware[1][1],2);
+status.hardware=[];status.history=[];await interval();assert(ids['hardware-panel'].hidden);assert.match(ids.history.textContent,/No readings/);
+console.log('PASS hardware numeric and choice inputs, range/step checks, POST token, LAN and setup, saved/failed responses, polling, newest-first RTC history and missing readings.');
 assert(calls.every(c=>c.options.cache==='no-store'));assert(!html.includes('innerHTML'));assert.match(html,/width=device-width/);assert.match(html,/Wi-Fi, device identity and factory calibration/);
 assert.equal(timers.size,0);console.log('PASS actual embedded portal JavaScript: explicit12/24 selection and Unconfigured/unknown-mode safety, both-profile preservation/reordering, mode diagnostics/default reset, independent-profile POSTs/nonce/mute/interval, safe status and invalid readings, scan and manual SSID, password POST, save errors retained, unsaved edits preserved, all actions/default confirmation/LAN role/temperature correction, bounded fetch timers. DOM and Fetch mocked; smartphone/AP/HTTP concurrency NOT VERIFIED.');

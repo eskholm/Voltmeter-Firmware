@@ -10,6 +10,14 @@
 <label><input type="checkbox" name="audible"> Audible alerts</label><button>Save settings</button></form></section>
 <section><h2>Radio mode</h2><form id="radio"><label>Report via<select id="radio-mode"><option>Wi-Fi</option><option>Bluetooth</option><option>Both</option></select></label><small>Bluetooth-only uses BTHome scheduled reports. Tap SHOW to temporarily enable saved Wi-Fi for Home Assistant, configuration and updates.</small><button>Save radio mode</button></form></section>
 <section><h2>Temperature calibration</h2><form id="trim"><label>TMP112 offset (°C)<input id="offset" type="number" step="0.1" min="-10" max="10" required></label><button>Save offset</button></form></section>
+<section id="hardware-panel" hidden><h2>Hardware</h2><form id="hardware">
+<label>Setting<select id="hw-key" required></select></label>
+<label>Value<input id="hw-number" type="number" required><select id="hw-choice" required></select></label>
+<small id="hw-range"></small><button>Save this setting</button>
+<output id="hw-result" role="status"></output></form>
+<small>For a current estimate, enter all six measured currents in µA. Use the awake baseline with radios, display and buzzer off. Enter only the additional current for each function. Zero disables the estimate.</small></section>
+<section><details><summary>Recent measurements</summary><small>Newest first. Age in seconds, battery voltage and TMP112 board temperature. A dash means unavailable.</small>
+<pre id="history" style="overflow:auto;max-height:18em"></pre></details></section>
 <section id="provision" hidden><h2>Wi-Fi</h2><form id="wifi"><label>Available networks<select id="networks"><option value="">Choose or enter a network below</option></select></label><button type="button" id="scan">Refresh networks</button><label>Network name<input name="ssid" maxlength="32" required autocomplete="off"></label><label>Password<input name="psk" type="password" maxlength="64" autocomplete="new-password"></label><button>Save Wi-Fi</button></form>
 <small>Already saved Wi-Fi? Select Test Home Assistant connection. When the display shows HA15, rejoin your home Wi-Fi and add this device in Home Assistant under ESPHome (port 6053). You have 15 minutes on first setup. Later reports wait six seconds. Hold SHOW for 10 seconds to reopen CFG.</small>
 <button data-action="test">Test Home Assistant connection</button><button data-action="report">Report now</button>
@@ -28,12 +36,63 @@
 const $=id=>document.getElementById(id);let token='',loaded=false,feedbackUntil=0;
 function orderProfiles(mode){$('profile12').style.order=mode==='24'?'2':'1';$('profile24').style.order=mode==='24'?'1':'2';}
 function feedback(message){$('feedback').textContent=message;feedbackUntil=Date.now()+8000;}
+const hwKey=$('hw-key'),hwNum=$('hw-number'),hwChoice=$('hw-choice');
+let controls=[],editing=false;
+function showSetting(){
+ const [,value,min,max,step,choices]=controls[hwKey.value];
+ hwNum.hidden=hwNum.disabled=!!choices.length;
+ hwChoice.hidden=hwChoice.disabled=!choices.length;
+ if(choices.length){
+  hwChoice.replaceChildren(...choices.map((label,i)=>new Option(label,String(i))));
+  hwChoice.value=String(value);
+ }else Object.assign(hwNum,{min,max,step,value:String(value)});
+ $('hw-range').textContent=choices.length?'':min+' to '+max+' in steps of '+step;
+ editing=false;
+}
+hwKey.onchange=()=>{showSetting();$('hw-result').textContent='';};
+hwNum.oninput=hwChoice.onchange=()=>{editing=true;$('hw-result').textContent='Unsaved change';};
+function hardwareStatus(s){
+ const settings=s.hardware||[];
+ $('hardware-panel').hidden=!settings.length;
+ if(settings.length){
+  const first=!loaded||controls.length!==settings.length;
+  const previous=controls[hwKey.value];
+  if(first){
+   hwKey.replaceChildren(...settings.map(([label],i)=>new Option(label,String(i))));
+   hwKey.value='0';
+   $('hw-result').textContent='';
+  }
+  controls=settings;
+  if(first||(!editing&&previous[1]!==controls[hwKey.value][1]))showSetting();
+ }else controls=[];
+ const format=(v,d)=>Number.isFinite(v)?v.toFixed(d):'—';
+ const rows=(s.history||[]).slice().reverse().map(([age,v,c])=>
+  format(age,0).padStart(9)+' '+format(v,3).padStart(8)+' '+format(c,2).padStart(8));
+ $('history').textContent=rows.length?'  Age (s)        V       °C\n'+rows.join('\n'):'No readings yet.';
+}
+function hardwareMessage(text){$('hw-result').textContent=text;feedback(text);}
+$('hardware').onsubmit=async e=>{
+ e.preventDefault();
+ const key=hwKey.value,setting=controls[key];
+ if(!setting)return;
+ const [label,,min,max,step,choices]=setting;
+ const value=choices.length?hwChoice.value:hwNum.value;
+ if(!/^-?\d+$/.test(value)||+value<min||+value>max||(+value-min)%step){
+  hardwareMessage('Check the range and step.');return;
+ }
+ try{
+  const message=await request('/hardware',{key,value});
+  if(key===hwKey.value&&value===(choices.length?hwChoice.value:hwNum.value))editing=false;
+  hardwareMessage(label+' · '+message);await refresh();
+ }catch(e){hardwareMessage(e.message);}
+};
 async function request(path,body){
  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
  try{const r=await fetch(path,{cache:'no-store',signal:controller.signal,...(body?{method:'POST',body:new URLSearchParams({...body,token})}:{})});const text=await r.text();if(!r.ok)throw Error(text);return text;}finally{clearTimeout(timeout);}
 }
 async function refresh(){if(updating)return;try{
  const s=JSON.parse(await request('/status'));token=s.token;
+ hardwareStatus(s);
  $('ota').hidden=!s.lan;
  $('provision').hidden=$('maintenance').hidden=!!s.lan;
  $('access').textContent=s.lan?'Local network · open access while online':'Temporary setup · closes after five minutes.';

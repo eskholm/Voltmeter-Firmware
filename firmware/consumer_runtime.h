@@ -1,5 +1,7 @@
 #pragma once
 #include "consumer_policy.h"
+#include "activity.h"
+#include "hardware_settings.h"
 #include "settings_store.h"
 #include "portal_service.h"
 #include "configuration.h"
@@ -15,6 +17,8 @@
 #endif
 RTC_DATA_ATTR static voltmeter::AlarmRuntime voltmeter_alarm_runtime;
 RTC_DATA_ATTR static uint64_t voltmeter_next_update_check{};
+// At most one deferred gesture of each kind. No additional wake for delivery.
+RTC_DATA_ATTR static uint8_t voltmeter_show_events{};
 namespace voltmeter {
 // IO adapters are bound to actual generated ESPHome components. All scheduling,
 // confirmation, hysteresis and pulse timing use the same production policy as host tests.
@@ -23,7 +27,8 @@ struct ConsumerIO {
  std::function<void(bool)> isolate,beep,led,charging;
  std::function<void()> temperature_start,temperature_stop,display_off;
  std::function<bool()> temperature_pending,display_pending,station,subscribed,usb_connected,pending_boot;
- std::function<void()> check_firmware;
+ std::function<void()> check_firmware,diagnostics,apply_hardware;
+ std::function<void(const char *)> show_event;
  std::function<void(float)> display;
  std::function<void()> show_configuration;
  std::function<void(const std::string &)> show_status;
@@ -36,10 +41,11 @@ class ConsumerRuntime {
  public:
  ConsumerIO io;
  void begin() {
-  load_settings();load_temperature_trim();load_charge_limits();load_radio_mode();const auto now=voltmeter_now_ms();
+  load_settings();load_temperature_trim();load_charge_limits();load_radio_mode();load_hardware();const auto now=voltmeter_now_ms();
   initialize_schedule(voltmeter_schedule,voltmeter_battery_state,voltmeter_alarm_runtime,now,esp_reset_reason()==ESP_RST_DEEPSLEEP,settings);
   force_sample_=voltmeter_alarm_runtime.refresh_pending;
-  if(esp_reset_reason()!=ESP_RST_DEEPSLEEP)voltmeter_next_update_check=0;
+  if(esp_reset_reason()!=ESP_RST_DEEPSLEEP){voltmeter_next_update_check=0;voltmeter_show_events=0;}
+  if(io.apply_hardware)io.apply_hardware();
   if(!operational_mode(settings.mode)||voltmeter_battery_state.nominal!=settings.mode){
    voltmeter_battery_state={};voltmeter_schedule.confirmation_ms=voltmeter_schedule.monitor_ms=voltmeter_schedule.beep_ms=0;
    voltmeter_alarm_runtime.exceptional=false;voltmeter_alarm_runtime.valid=false;voltmeter_alarm_runtime.last_voltage=NAN;
@@ -59,6 +65,12 @@ class ConsumerRuntime {
    if(code_used_ || manual_end_<at+190000 || !portal_service.update_power() || io.display_pending())return false;
    code_used_=true;
    show(std::to_string(pin));result_until_=at+60000;
+   return true;
+  };
+  portal_service.hardware=[this](unsigned key,float value){
+   if(busy()||!change_hardware(key,value))return false;
+   if(io.apply_hardware)io.apply_hardware();
+   if(io.publish_settings)io.publish_settings();
    return true;
   };
   portal_service.trim=[this](float value){return set_temperature(value);};
@@ -102,7 +114,7 @@ class ConsumerRuntime {
  void tick() {
   if(!initialized_||remote_update_)return;
   const auto now=voltmeter_now_ms();
-  io.beep(sound_tick(voltmeter_schedule,voltmeter_battery_state,voltmeter_alarm_runtime,pattern_,now,settings)||now<test_until_);
+  io.beep(sound_tick(voltmeter_schedule,voltmeter_battery_state,voltmeter_alarm_runtime,pattern_,now,settings,hw[PULSE_STYLE])||now<test_until_);
   button_tick(now);
   if(portal_&&now>=portal_end_){
    // A save already accepted by the HTTP handler can still be sampling.
@@ -148,7 +160,7 @@ class ConsumerRuntime {
     voltmeter_alarm_runtime.exceptional=false;start_network(now,requested);return;
    }
    if(!portal_&&!wifi_enabled()&&ble_enabled()&&(requested||scheduled_pending_||exceptional)&&supply_allows_transmit(io.voltage())){
-    io.publish_report(++voltmeter_report_sequence);ble_report_end_=now+2200;
+    publish_transports(now);
     voltmeter_alarm_runtime.exceptional=false;
    }
    if(scheduled_pending_||exceptional||portal_network_){feedback_=supply_allows_transmit(io.voltage())?"No saved Wi-Fi":"Radio skipped: invalid voltage or below10.4V";}
@@ -170,7 +182,11 @@ class ConsumerRuntime {
  }
  bool action(const std::string &a) {
   if(!portal_)return false;
-  if(a=="defaults")return save_charge_limits(ChargeLimits{})&&set_radio("Both")&&portal_service.save(UserSettings{});
+  if(a=="defaults"){
+   if(busy()||!save_hardware(HardwareSettings{}))return false;
+   if(io.apply_hardware)io.apply_hardware();
+   return save_charge_limits(ChargeLimits{})&&set_radio("Both")&&portal_service.save(UserSettings{});
+  }
   if(a=="done"){close_requested_=true;return true;}
   if(a=="buzzer"){test_until_=voltmeter_now_ms()+150;return true;}
   if(a=="wifi_saved"){wifi_saved_queued_=true;feedback_="Wi-Fi saved; connection test queued";return true;}
@@ -188,8 +204,39 @@ class ConsumerRuntime {
    ",\"valid\":"+(voltmeter_alarm_runtime.valid?"true":"false")+",\"warning12\":"+number(s.warning12/1000.f)+",\"critical12\":"+number(s.critical12/1000.f)+
    ",\"warning24\":"+number(s.warning24/1000.f)+",\"critical24\":"+number(s.critical24/1000.f)+",\"report_minutes\":"+std::to_string(s.report_minutes)+
    ",\"audible\":"+(s.audible?"true":"false")+",\"radio_mode\":"+json_string(radio_mode_name())+",\"revision\":"+json_string(VOLTMETER_GIT_REVISION)+",\"identifier\":"+json_string(esphome::get_mac_address())+
-   ",\"wifi_connected\":"+(io.station()?"true":"false")+",\"ha_connected\":"+(io.subscribed()?"true":"false")+",\"ha_paired\":"+(paired_?"true":"false")+",\"feedback\":"+json_string(feedback_)+"}";
+   ",\"wifi_connected\":"+(io.station()?"true":"false")+",\"ha_connected\":"+(io.subscribed()?"true":"false")+",\"ha_paired\":"+(paired_?"true":"false")+",\"feedback\":"+json_string(feedback_)+
+   ",\"hardware\":"+hardware_json()+",\"history\":"+activity.history_json(voltmeter_now_ms())+"}";
  }
+ bool busy() const {
+  return remote_update_||(portal_service.upload_busy&&portal_service.upload_busy());
+ }
+ bool ble_setup_allowed() const {
+  return physical_cfg_&&portal_&&!portal_start_at_&&!network_&&!portal_network_&&!wifi_saved_queued_&&!close_requested_&&
+         !result_until_&&!busy()&&voltmeter_now_ms()<portal_end_&&supply_allows_transmit(io.voltage());
+ }
+ bool edit_hardware(Control key,float value){
+  if(editable()&&portal_service.hardware(key,value)){hold_edit_reply();return true;}
+  if(io.publish_settings)io.publish_settings();
+  return false;
+ }
+ bool edit_choice(Control key,const std::string &value){
+  if(key>=CONTROL_COUNT)return false;
+  for(unsigned i=0;i<3 && controls[key].choices[i];++i)
+   if(value==controls[key].choices[i])return edit_hardware(key,i);
+  if(io.publish_settings)io.publish_settings();
+  return false;
+ }
+ bool remote_show(){
+  if(!editable()||network_!=3||!session_end_||portal_||pairing_||busy()||result_until_||
+     io.display_pending()||!supply_allows_transmit(io.voltage()))return false;
+  manual_display_=true;
+  if(!sample_phase_)force_sample_=true;
+  return true;
+ }
+ bool radio_starting() const {return network_==1||network_==2;}
+ bool idle_online() const {return network_==3&&session_end_&&!sample_phase_&&!button_pending_&&
+                                  !busy()&&!portal_&&!pairing_&&!result_until_;}
+ float connection_ms() const {return connect_ms_;}
  // All native controls use the portal validator and its alarm reset semantics.
  bool edit_settings(const UserSettings &candidate) {
   if(editable()&&portal_service.save(candidate)){hold_edit_reply();return true;}
@@ -248,7 +295,7 @@ class ConsumerRuntime {
   if(remote_update_||!editable()||network_!=3||!session_end_||!io.station()||
      !supply_allows_transmit(io.voltage())||voltmeter_battery_state.critical||
      portal_||pairing_||(portal_service.upload_busy&&portal_service.upload_busy()))return false;
-  remote_update_=true;
+  io.beep(false);remote_update_=true;
   voltmeter_extend_guard(180000000ULL);
   return true;
  }
@@ -341,7 +388,10 @@ class ConsumerRuntime {
   if(!button_pending_)return;
   auto kind=classify_press(press_,millis(),held);if(kind==Press::WAIT)return;
   button_pending_=false;button_latched_=true;
-  if(kind==Press::CONFIGURE){if(!portal_)open_portal(now);}
+  if(busy())return;  // A SHOW gesture must not overwrite an active OTA PIN.
+  voltmeter_show_events|=kind==Press::CONFIGURE?2:1;
+  flush_events();
+  if(kind==Press::CONFIGURE){physical_cfg_=true;if(!portal_)open_portal(now);}
   else if(!portal_&&!pairing_){
    result_until_=0;
    manual_display_=true;
@@ -373,7 +423,7 @@ class ConsumerRuntime {
  }
  void close_portal() {
   result_until_=0;pairing_=show_network_=false;
-  portal_=false;close_requested_=false;portal_start_at_=0;portal_sample_=fresh_report_=manual_display_=initial_setup_=wifi_saved_queued_=false;force_sample_=voltmeter_alarm_runtime.refresh_pending;sample_phase_=0;
+  physical_cfg_=false;portal_=false;close_requested_=false;portal_start_at_=0;portal_sample_=fresh_report_=manual_display_=initial_setup_=wifi_saved_queued_=false;force_sample_=voltmeter_alarm_runtime.refresh_pending;sample_phase_=0;
   if(portal_service.close)portal_service.close();
   io.isolate(true);stop_network(false);io.display_off();io.temperature_stop();io.beep(false);
  }
@@ -391,6 +441,7 @@ class ConsumerRuntime {
   auto result=measured(voltmeter_schedule,voltmeter_battery_state,voltmeter_alarm_runtime,now,v,sample_mode_,settings);
   voltmeter_alarm_runtime.refresh_pending=false;
   io.publish(v,result.valid,result.low,result.critical,voltmeter_alarm_runtime.sequence);if(io.publish_mode)io.publish_mode();fresh_ready_=true;
+  activity.sample(now,result.valid?v:NAN,io.temperature());
   update_charging(v,now);
   if(session_end_){
    if(manual_display_){
@@ -398,7 +449,8 @@ class ConsumerRuntime {
     manual_display_=false;
    }
    // The BLE copy is useful even during a temporary HA outage.
-   if(supply_allows_transmit(v))io.publish_report(++voltmeter_report_sequence);
+   if(supply_allows_transmit(v))publish_transports(now);
+   if(network_==3&&io.subscribed()&&io.diagnostics)io.diagnostics();
    if(network_==3&&io.subscribed())voltmeter_alarm_runtime.exceptional=false;
    fresh_ready_=false;
   }
@@ -426,7 +478,8 @@ class ConsumerRuntime {
   wifi->clear_sta();wifi->enable(); // Framework loads key88491487 before any RAM STA override.
   fresh_report_=false;
   network_=1;network_at_=now;feedback_="Connecting to Wi-Fi";
-  io.publish_report(++voltmeter_report_sequence);
+  connect_ms_=NAN;session_failure_counted_=false;
+  publish_transports(now);
  }
  bool restore_after_disconnect_{},wifi_saved_queued_{};
  void stop_network(bool restore) {
@@ -451,14 +504,21 @@ class ConsumerRuntime {
   if(portal_service.lan)portal_service.lan(io.station());
   const bool connected=io.station()&&io.subscribed();
   if(connected!=led_on_){led_on_=connected;io.led(connected);}
+  if(connected){flush_events();session_failure_counted_=false;}
   if(session_end_&&network_>=2){
    // Allow the station and HA to reconnect without extending the deadline.
-   if(!connected){network_=2;return;}
+   if(!connected){
+    if(!session_failure_counted_&&(network_==3||now-network_at_>=NORMAL_HA_MS)){
+     if(io.station())activity.ha_failure();else activity.wifi_failure();
+     session_failure_counted_=true;
+    }
+    network_=2;return;
+   }
    if(network_==3){check_firmware(now);return;}
   }
   if(network_==1){
    if(io.station()){
-    network_=2;network_at_=now;feedback_="Wi-Fi connected; waiting for Home Assistant state subscription";
+    connect_ms_=float(now-network_at_);network_=2;network_at_=now;feedback_="Wi-Fi connected; waiting for Home Assistant state subscription";
     if(pairing_){
      // Pairing is a separate station-only phase. The AP's five-minute clock
      // must neither expose the setup server longer nor cut this wait short.
@@ -468,11 +528,12 @@ class ConsumerRuntime {
      show_remaining(0);
     }else if(show_network_)show("HA");
    }
-   else if(now-network_at_>=12000){feedback_="Wi-Fi failed (12 second timeout); Home Assistant not reached";show_result("Err1",now);stop_network(true);}
+   else if(now-network_at_>=12000){activity.wifi_failure();feedback_="Wi-Fi failed (12 second timeout); Home Assistant not reached";show_result("Err1",now);stop_network(true);}
   }else if(network_==2){
-   if(!io.station()){feedback_="Wi-Fi disconnected; Home Assistant not reached";show_result("Err1",now);stop_network(true);}
+   if(!io.station()){activity.wifi_failure();feedback_="Wi-Fi disconnected; Home Assistant not reached";show_result("Err1",now);stop_network(true);}
    else if(io.subscribed()){
     network_=3;network_at_=now;
+    if(io.diagnostics)io.diagnostics();
     if(session_end_)voltmeter_alarm_runtime.exceptional=false;
     if(!paired_)paired_=mark_ha_paired();
     feedback_=paired_?"Wi-Fi and Home Assistant subscription succeeded; states queued":"HA subscribed but pairing marker could not be saved";
@@ -480,12 +541,23 @@ class ConsumerRuntime {
     check_firmware(now);
    }
    else if(now-network_at_>=(pairing_?FIRST_HA_MS:NORMAL_HA_MS)){
-    feedback_=pairing_?"Home Assistant subscription timed out (15 minutes)":"Wi-Fi succeeded; Home Assistant subscription timed out (6 seconds)";
+    activity.ha_failure();feedback_=pairing_?"Home Assistant subscription timed out (15 minutes)":"Wi-Fi succeeded; Home Assistant subscription timed out (6 seconds)";
     show_result("Err2",now);stop_network(true);
    }else if(pairing_)show_remaining(now-network_at_);
   }else if(now>=update_check_end_&&now-network_at_>=((pairing_||portal_)?1000:REPORT_CONTROL_MS)){stop_network(true);}
  }
- bool led_on_{};
+ bool led_on_{},physical_cfg_{},session_failure_counted_{};
+ float connect_ms_{NAN};
+ void publish_transports(uint64_t now){
+  io.publish_report(++voltmeter_report_sequence);
+  if(ble_enabled()&&supply_allows_transmit(io.voltage()))ble_report_end_=now+hw[BLE_DURATION]+200;
+ }
+ void flush_events(){
+  if(!io.show_event||!io.subscribed()||!io.station())return;
+  if(voltmeter_show_events&1)io.show_event("single_press");
+  if(voltmeter_show_events&2)io.show_event("long_press");
+  voltmeter_show_events=0;
+ }
 };
 inline ConsumerRuntime consumer;
 }

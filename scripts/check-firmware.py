@@ -32,7 +32,7 @@ wifi_source=(BUILD/'src/esphome/components/wifi/wifi_component.cpp').read_text()
 assert 'this->has_sta() ? App.get_config_version_hash() : 88491487UL' in wifi_source
 assert runtime.index('wifi->clear_sta();wifi->enable();')>runtime.index('void start_network(')
 assert 'wifi->clear_sta();' in conf and conf.index('wifi->clear_sta();')<conf.index('wifi->enable();')
-# Only finalized, calibrated median values are public; raw samples stay internal.
+# Only the calibrated median drives alarms. Raw statistics are separate diagnostics.
 assert 'on_value:' not in y[y.index('    id: calibrated_battery_adc'):y.index('    id: battery_voltage')]
 assert 'apply_calibration(id(calibrated_battery_adc).state' in y
 # No open OTA listener: only HTTPS pull and the existing gated LAN upload.
@@ -64,11 +64,14 @@ assert 'set_power_save_mode(wifi::WIFI_POWER_SAVE_LIGHT)' in generated
 assert '#define USE_WIFI_RUNTIME_POWER_SAVE' in (build/'src/esphome/core/defines.h').read_text()
 assert 'voltmeter-XXXXXX' in generated and 'Voltmeter XXXXXX' in generated
 assert '#define USE_DEEP_SLEEP' in (build/'src/esphome/core/defines.h').read_text()
+for opt in ['CONFIG_PM_ENABLE=y','CONFIG_FREERTOS_USE_TICKLESS_IDLE=y','CONFIG_BT_GATTS_ENABLE=y']:
+ assert opt in sdk, opt
+assert '#define ESPHOME_ESP32_BLE_GATTS_EVENT_HANDLER_COUNT 1' in (build/'src/esphome/core/defines.h').read_text()
 assert 'driver_segments' in (f/'components/display_hourly/display_hourly.h').read_text()
 log=(r/'docs/verification/firmware-compile.log').read_text();assert 'Successfully compiled program.' in log
 assert '5.5.6' in log, 'Unexpected ESP-IDF version'
 hashes={str(p.relative_to(f)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(f.rglob('*')) if p.is_file() and p.suffix in ['.h','.cpp','.py','.yaml'] and p.name!='secrets.yaml'}
 for p in f.rglob('*'):
  if p.is_file() and str(p.relative_to(f)) in hashes:assert p.read_bytes()==(SOURCE/p.relative_to(f)).read_bytes(),p
-out=r/'docs/verification';(out/'firmware-build.json').write_text(json.dumps({'status':'ESPHome compile PASS; no hardware flashed','build_info':re.findall(r'INFO Build Info:.*',log),'source_sha256':hashes,'OTA_handler_compiled':False,'HTTPS_pull_OTA_compiled':True,'native_brownout_detection_enabled':True,'CPU_MHz':80,'task_watchdog_s':10,'individual_runtime_API_key':True},indent=2)+'\n')
+out=r/'docs/verification';(out/'firmware-build.json').write_text(json.dumps({'status':'ESPHome compile PASS; no hardware flashed','build_info':re.findall(r'INFO Build Info:.*',log),'source_sha256':hashes,'OTA_handler_compiled':True,'HTTPS_pull_OTA_compiled':True,'native_brownout_detection_enabled':True,'CPU_MHz':80,'task_watchdog_s':10,'individual_runtime_API_key':False},indent=2)+'\n')
 print('PASS firmware integration contracts, exact compiled source copy and gated LAN OTA; live AP/HA/RTC/GPIO timing requires prototype.')

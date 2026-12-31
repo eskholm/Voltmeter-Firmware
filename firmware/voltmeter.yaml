@@ -4,7 +4,6 @@ substitutions:
   battery_calibration: '1.0'
   battery_offset_voltage: '0.0'
   factory_write_calibration: 'false'  # Manufacturing-only; public recovery never overwrites NVS calibration
-  display_pwm: '32'  # 1..128; 32=25percent, 128=daylight test setting
 
 esphome:
   name: ${device_name}
@@ -29,12 +28,17 @@ esphome:
     - settings_store.h
     - consumer_policy.h
     - portal_service.h
+    - activity.h
+    - hardware_settings.h
     - consumer_runtime.h
+    - board_runtime.h
+    - vm_ble.h
   on_boot:
     - priority: 1000
       then:
         - lambda: |-
             voltmeter_release_holds();
+            voltmeter::activity.begin(voltmeter_now_ms(),esp_reset_reason()==ESP_RST_DEEPSLEEP,esp_timer_get_time()/1000ULL);
             if (!voltmeter::initialize_calibration(${battery_calibration}, ${battery_offset_voltage}, ${factory_write_calibration})) {
               esp_deep_sleep(3600ULL * 1000000ULL);
             }
@@ -48,12 +52,27 @@ esphome:
             io.voltage=[](){return id(battery_voltage).state;};
             io.temperature=[](){return id(ambient_temperature).state;};
             io.isolate=[](bool off){if(off)id(adc_isolation).turn_on();else id(adc_isolation).turn_off();};
-            io.beep=[](bool on){id(buzzer_pwm).set_level(on?0.5f:0.0f);};
-            io.led=[](bool on){if(on)id(status_led).turn_on();else id(status_led).turn_off();};
-            io.temperature_start=[](){id(ambient_temperature).update();id(esp32_chip_temperature).update();};
+            io.beep=[](bool on){
+              if(on==voltmeter::sounding)return;
+              voltmeter::sounding=on;
+              voltmeter::activity.buzzer(voltmeter_now_ms(),on);
+              id(buzzer_pwm).set_level(on?0.5f:0.0f);
+            };
+            io.led=[](bool on){voltmeter::subscribed_led=on;};
+            io.apply_hardware=[](){
+              using namespace voltmeter;
+              static int hz=4000;
+              if(hz!=hw[TONE_HZ]){hz=hw[TONE_HZ];id(buzzer_pwm).update_frequency(hz);}
+              configure_wifi();
+            };
+            io.show_event=[](const char *name){id(show_button_event).trigger(name);};
+            io.temperature_start=[](){id(calibrated_battery_adc).begin_diagnostics();id(ambient_temperature).update();id(esp32_chip_temperature).update();};
             io.temperature_stop=[](){id(ambient_temperature).ensure_shutdown();id(temperature_valid).publish_state(std::isfinite(id(ambient_temperature).state));id(esp32_chip_temperature).ensure_shutdown();id(chip_temperature_valid).publish_state(std::isfinite(id(esp32_chip_temperature).state));};
             io.temperature_pending=[](){return id(ambient_temperature).is_pending()||id(esp32_chip_temperature).is_pending();};
-            io.display=[](float v){id(voltage_display).show_readings(v,id(ambient_temperature).state,${display_pwm});};
+            io.display=[](float v){
+              using namespace voltmeter;
+              id(voltage_display).show_readings(v,id(ambient_temperature).state,hw[BRIGHTNESS],hw[PAGE_SECONDS]*1000,hw[SEGMENT_MA]);
+            };
             io.display_off=[](){id(voltage_display).off();};
             io.display_pending=[](){return id(voltage_display).is_pending();};
             io.show_configuration=[](){id(voltage_display).show_configuration();};
@@ -72,6 +91,7 @@ esphome:
               id(battery_valid).publish_state(valid);
               id(low_battery).publish_state(low);id(critical_battery).publish_state(critical);
               id(report_sequence).publish_state(seq);
+              voltmeter::service_line(seq,valid?v:NAN,id(ambient_temperature).state,id(calibrated_battery_adc).raw_mean());
               id(battery_mode).publish_state(voltmeter::mode_name(voltmeter::settings.mode));
             };
             io.publish_mode=[](){
@@ -88,10 +108,9 @@ esphome:
               auto packet=voltmeter::bthome_packet(seq,id(battery_voltage).state,
                 id(ambient_temperature).state,id(esp32_chip_temperature).state,
                 id(low_battery).state,id(charging_detected).state,id(critical_battery).state);
-              if (!id(beacon_radio).is_active()) id(beacon_radio).enable();
-              id(beacon_radio).advertising_set_service_data_and_name(packet,false);
-              if (!voltmeter::beacon_until) id(beacon_radio).advertising_start();
-              voltmeter::beacon_until=voltmeter_now_ms()+2000;
+              using namespace voltmeter;
+              vm_ble.advertise(packet,hw[BLE_DBM],hw[BLE_INTERVAL]);
+              beacon_until=voltmeter_now_ms()+hw[BLE_DURATION];
             };
             io.publish_label=[](const std::string &name){id(device_label).publish_state(name);};
             io.charging=[](bool active){id(charging_detected).publish_state(active);};
@@ -108,19 +127,86 @@ esphome:
               id(radio_mode_selection).publish_state(voltmeter::radio_mode_name());
               id(report_interval).publish_state(std::to_string(voltmeter::settings.report_minutes));
               id(audible_alerts).publish_state(voltmeter::settings.audible);
+              id(hw_brightness).publish_state(voltmeter::hw[voltmeter::BRIGHTNESS]);
+              id(hw_segment_ma).publish_state(voltmeter::hw[voltmeter::SEGMENT_MA]);
+              id(hw_page_seconds).publish_state(voltmeter::hw[voltmeter::PAGE_SECONDS]);
+              id(hw_led_pct).publish_state(voltmeter::hw[voltmeter::LED_PCT]);
+              id(hw_led_style).publish_state(voltmeter::hw.choice(voltmeter::LED_STYLE));
+              id(hw_tone_hz).publish_state(voltmeter::hw[voltmeter::TONE_HZ]);
+              id(hw_pulse_style).publish_state(voltmeter::hw.choice(voltmeter::PULSE_STYLE));
+              id(hw_wifi_dbm).publish_state(voltmeter::hw[voltmeter::WIFI_DBM]);
+              id(hw_wifi_ps).publish_state(voltmeter::hw.choice(voltmeter::WIFI_PS));
+              id(hw_cpu_mode).publish_state(voltmeter::hw.choice(voltmeter::CPU_MODE));
+              id(hw_ble_dbm).publish_state(voltmeter::hw[voltmeter::BLE_DBM]);
+              id(hw_ble_interval).publish_state(voltmeter::hw[voltmeter::BLE_INTERVAL]);
+              id(hw_ble_duration).publish_state(voltmeter::hw[voltmeter::BLE_DURATION]);
+              id(hw_sleep_watch).publish_state(voltmeter::hw.choice(voltmeter::SLEEP_WATCH));
+              id(hw_high_deg).publish_state(voltmeter::hw[voltmeter::HIGH_DEG]);
+              id(hw_sleep_ua).publish_state(voltmeter::hw[voltmeter::SLEEP_UA]);
+              id(hw_awake_ua).publish_state(voltmeter::hw[voltmeter::AWAKE_UA]);
+              id(hw_wifi_ua).publish_state(voltmeter::hw[voltmeter::WIFI_UA]);
+              id(hw_ble_ua).publish_state(voltmeter::hw[voltmeter::BLE_UA]);
+              id(hw_display_ua).publish_state(voltmeter::hw[voltmeter::DISPLAY_UA]);
+              id(hw_buzzer_ua).publish_state(voltmeter::hw[voltmeter::BUZZER_UA]);
             };
-            io.sleep=[](){id(hourly_sleep).begin_sleep();};
+            io.diagnostics=[](){
+              using namespace voltmeter;
+              const auto a=activity.snapshot(voltmeter_now_ms());
+              const StationInfo net;
+              id(diag_adc_mean).publish_state(id(calibrated_battery_adc).raw_mean());
+              id(diag_adc_min).publish_state(id(calibrated_battery_adc).raw_min());
+              id(diag_adc_max).publish_state(id(calibrated_battery_adc).raw_max());
+              id(diag_adc_span).publish_state(id(calibrated_battery_adc).raw_span());
+              id(diag_adc_sd).publish_state(id(calibrated_battery_adc).raw_sd());
+              id(diag_rssi).publish_state(net.rssi);
+              id(diag_channel).publish_state(net.channel);
+              id(diag_power).publish_state(net.tx);
+              id(diag_join).publish_state(consumer.connection_ms());
+              id(diag_bssid).publish_state(net.bssid);
+              id(diag_ip).publish_state(net.ip);
+              id(diag_ps).publish_state(net.power_save);
+              id(diag_pm).publish_state(cpu_status());
+              id(diag_heap).publish_state(esp_get_free_heap_size());
+              id(diag_reset).publish_state(reset_name());
+              id(diag_wake).publish_state(wake_name());
+              id(diag_watch).publish_state(id(ambient_temperature).sleep_alert_status());
+              id(diag_model).publish_state(model_current(a));
+              id(diag_awake_s).publish_state(a.awake_s);
+              id(diag_sleep_s).publish_state(a.sleep_s);
+              id(diag_previous_awake_s).publish_state(a.previous_awake_s);
+              id(diag_previous_sleep_s).publish_state(a.previous_sleep_s);
+              id(diag_wifi_s).publish_state(a.wifi_s);
+              id(diag_ble_s).publish_state(a.ble_s);
+              id(diag_display_s).publish_state(a.display_s);
+              id(diag_buzzer_s).publish_state(a.buzzer_s);
+              id(diag_wakes).publish_state(a.wakes);
+              id(diag_wifi_failures).publish_state(a.wifi_failures);
+              id(diag_ha_failures).publish_state(a.ha_failures);
+              id(diag_min_v).publish_state(a.min_v);
+              id(diag_max_v).publish_state(a.max_v);
+              id(diag_min_c).publish_state(a.min_c);
+              id(diag_max_c).publish_state(a.max_c);
+              id(diag_duty_percent).publish_state(a.duty_percent);
+              id(usb_host).publish_state(usb_serial_jtag_is_connected());
+              id(ambient_temperature).clear_sleep_alert();
+            };
+            io.sleep=[](){voltmeter::going_to_sleep=true;id(hourly_sleep).begin_sleep();};
             voltmeter::consumer.begin();
   on_shutdown:
     priority: 700
     then:
       - output.turn_off: buzzer_pwm
-      - switch.turn_off: status_led
+      - output.turn_off: status_led
       - switch.turn_on: adc_isolation
       - lambda: id(ambient_temperature).ensure_shutdown();id(esp32_chip_temperature).ensure_shutdown();
       - lambda: |-
           id(voltage_display).off();
           id(hourly_sleep).set_sleep_duration(voltmeter::remaining_ms(voltmeter_schedule, voltmeter_now_ms()));
+          if(voltmeter::going_to_sleep){
+            using namespace voltmeter;
+            id(ambient_temperature).arm_sleep_monitor(hw[SLEEP_WATCH],hw[HIGH_DEG]-temperature_tenths/10.f);
+            activity.sleep(voltmeter_now_ms());
+          }
           voltmeter_hold_sleep_pins();
 
 esp32:
@@ -133,6 +219,8 @@ esp32:
       enable_ota_rollback: false  # Custom portal owns confirmation; SDK rollback is explicitly enabled below.
     sdkconfig_options:
       CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE: "y"
+      CONFIG_PM_ENABLE: "y"
+      CONFIG_FREERTOS_USE_TICKLESS_IDLE: "y"
       CONFIG_ESP_TASK_WDT_TIMEOUT_S: "10"
       CONFIG_ESP_SLEEP_GPIO_ENABLE_INTERNAL_RESISTORS: "n"
       CONFIG_ESP_CONSOLE_NONE: "n"
@@ -154,8 +242,15 @@ wifi:
   reboot_timeout: 0s
   power_save_mode: LIGHT
 
+vm_ble: {}
+
 esp32_ble:
   id: beacon_radio
+  io_capability: display_only
+  auth_req_mode: sc_mitm
+  min_key_size: 16
+  max_key_size: 16
+  max_connections: 1
   enable_on_boot: false
   advertising: true
 
@@ -186,7 +281,7 @@ update:
   - platform: http_request
     id: release_source
     internal: true
-    source: !env_var VOLTMETER_MANIFEST_URL https://eskholm.github.io/Voltmeter/manifest.json
+    source: !env_var VOLTMETER_MANIFEST_URL https://eskholm.github.io/Voltmeter-Firmware/manifest.json
     update_interval: never
   - platform: voltmeter_update
     id: firmware_update
@@ -218,14 +313,15 @@ switch:
     pin: GPIO10
     restore_mode: ALWAYS_ON
     internal: true
-  - platform: gpio
-    id: status_led
-    pin: GPIO6
-    restore_mode: ALWAYS_OFF
-    internal: true
 
 output:
   - platform: ledc
+    id: status_led
+    channel: 2
+    pin: GPIO6
+    frequency: 1kHz
+  - platform: ledc
+    channel: 0
     id: buzzer_pwm
     pin: GPIO7
     frequency: 4kHz
@@ -340,7 +436,240 @@ number:
     set_action:
       - lambda: voltmeter::consumer.edit_temperature(x);
 
+  - platform: template
+    id: hw_brightness
+    name: "Display brightness"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "%"
+    mode: box
+    min_value: 1
+    max_value: 100
+    step: 1
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::BRIGHTNESS, x);
+  - platform: template
+    id: hw_segment_ma
+    name: "Display segment current"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "mA"
+    mode: box
+    min_value: 5
+    max_value: 15
+    step: 5
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::SEGMENT_MA, x);
+  - platform: template
+    id: hw_page_seconds
+    name: "Display seconds per reading"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "s"
+    mode: box
+    min_value: 1
+    max_value: 8
+    step: 1
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::PAGE_SECONDS, x);
+  - platform: template
+    id: hw_led_pct
+    name: "Status LED brightness"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "%"
+    mode: box
+    min_value: 0
+    max_value: 100
+    step: 1
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::LED_PCT, x);
+  - platform: template
+    id: hw_tone_hz
+    name: "Buzzer frequency"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "Hz"
+    mode: box
+    min_value: 1000
+    max_value: 5000
+    step: 100
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::TONE_HZ, x);
+  - platform: template
+    id: hw_wifi_dbm
+    name: "Wi-Fi TX limit"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "dBm"
+    mode: box
+    min_value: 2
+    max_value: 20
+    step: 1
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::WIFI_DBM, x);
+  - platform: template
+    id: hw_ble_dbm
+    name: "BLE TX power"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "dBm"
+    mode: box
+    min_value: -12
+    max_value: 9
+    step: 3
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::BLE_DBM, x);
+  - platform: template
+    id: hw_ble_interval
+    name: "BLE advertising interval"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "ms"
+    mode: box
+    min_value: 100
+    max_value: 500
+    step: 10
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::BLE_INTERVAL, x);
+  - platform: template
+    id: hw_ble_duration
+    name: "BLE advertising window"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "ms"
+    mode: box
+    min_value: 1000
+    max_value: 5000
+    step: 100
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::BLE_DURATION, x);
+  - platform: template
+    id: hw_high_deg
+    name: "TMP112 sleep high threshold"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "°C"
+    mode: box
+    min_value: 0
+    max_value: 80
+    step: 1
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::HIGH_DEG, x);
+  - platform: template
+    id: hw_sleep_ua
+    name: "Model sleep current"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "µA"
+    mode: box
+    min_value: 0
+    max_value: 100000
+    step: 1
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::SLEEP_UA, x);
+  - platform: template
+    id: hw_awake_ua
+    name: "Model awake baseline"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "µA"
+    mode: box
+    min_value: 0
+    max_value: 500000
+    step: 1
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::AWAKE_UA, x);
+  - platform: template
+    id: hw_wifi_ua
+    name: "Model Wi-Fi increment"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "µA"
+    mode: box
+    min_value: 0
+    max_value: 500000
+    step: 1
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::WIFI_UA, x);
+  - platform: template
+    id: hw_ble_ua
+    name: "Model BLE increment"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "µA"
+    mode: box
+    min_value: 0
+    max_value: 500000
+    step: 1
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::BLE_UA, x);
+  - platform: template
+    id: hw_display_ua
+    name: "Model display increment"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "µA"
+    mode: box
+    min_value: 0
+    max_value: 500000
+    step: 1
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::DISPLAY_UA, x);
+  - platform: template
+    id: hw_buzzer_ua
+    name: "Model buzzer increment"
+    entity_category: config
+    update_interval: never
+    unit_of_measurement: "µA"
+    mode: box
+    min_value: 0
+    max_value: 500000
+    step: 1
+    set_action:
+      - lambda: voltmeter::consumer.edit_hardware(voltmeter::BUZZER_UA, x);
+
 select:
+  - platform: template
+    id: hw_led_style
+    name: "Status LED mode"
+    entity_category: config
+    update_interval: never
+    options: ["Off", "Online", "Connection status"]
+    set_action:
+      - lambda: voltmeter::consumer.edit_choice(voltmeter::LED_STYLE, x);
+  - platform: template
+    id: hw_pulse_style
+    name: "Buzzer pattern"
+    entity_category: config
+    update_interval: never
+    options: ["Standard", "Short", "Triple critical"]
+    set_action:
+      - lambda: voltmeter::consumer.edit_choice(voltmeter::PULSE_STYLE, x);
+  - platform: template
+    id: hw_wifi_ps
+    name: "Wi-Fi power save"
+    entity_category: config
+    update_interval: never
+    options: ["NONE", "LIGHT", "HIGH"]
+    set_action:
+      - lambda: voltmeter::consumer.edit_choice(voltmeter::WIFI_PS, x);
+  - platform: template
+    id: hw_cpu_mode
+    name: "CPU power management"
+    entity_category: config
+    update_interval: never
+    options: ["Fixed 80 MHz", "DFS 40-80 MHz", "DFS + automatic light sleep"]
+    set_action:
+      - lambda: voltmeter::consumer.edit_choice(voltmeter::CPU_MODE, x);
+  - platform: template
+    id: hw_sleep_watch
+    name: "TMP112 sleep monitoring"
+    entity_category: config
+    update_interval: never
+    options: ["Off", "Enabled"]
+    set_action:
+      - lambda: voltmeter::consumer.edit_choice(voltmeter::SLEEP_WATCH, x);
   - platform: template
     id: radio_mode_selection
     name: Radio mode
@@ -362,7 +691,17 @@ select:
           cfg.report_minutes = std::strtoul(x.c_str(), nullptr, 10);
           voltmeter::consumer.edit_settings(cfg);
 
+event:
+  - platform: template
+    id: show_button_event
+    name: SHOW button
+    event_types: ["single_press", "long_press"]
+
 button:
+  - platform: template
+    name: Show readings while online
+    on_press:
+      - lambda: voltmeter::consumer.remote_show();
   - platform: template
     name: Buzzer test while awake
     on_press:
@@ -412,7 +751,228 @@ sensor:
     accuracy_decimals: 1
     update_interval: never
 
+  - platform: template
+    id: diag_adc_mean
+    name: "ADC raw mean"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "counts"
+  - platform: template
+    id: diag_adc_min
+    name: "ADC raw minimum"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 0
+    unit_of_measurement: "counts"
+  - platform: template
+    id: diag_adc_max
+    name: "ADC raw maximum"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 0
+    unit_of_measurement: "counts"
+  - platform: template
+    id: diag_adc_span
+    name: "ADC raw peak to peak"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 0
+    unit_of_measurement: "counts"
+  - platform: template
+    id: diag_adc_sd
+    name: "ADC raw standard deviation"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "counts"
+  - platform: template
+    id: diag_rssi
+    name: "Wi-Fi signal"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 0
+    unit_of_measurement: "dBm"
+  - platform: template
+    id: diag_channel
+    name: "Wi-Fi channel"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 0
+  - platform: template
+    id: diag_power
+    name: "Wi-Fi driver TX limit"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "dBm"
+  - platform: template
+    id: diag_join
+    name: "Wi-Fi connection time"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 0
+    unit_of_measurement: "ms"
+  - platform: template
+    id: diag_heap
+    name: "Free heap"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 0
+    unit_of_measurement: "B"
+  - platform: template
+    id: diag_model
+    name: "Estimated average current"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 3
+    unit_of_measurement: "mA"
+  - platform: template
+    id: diag_awake_s
+    name: "Total awake time"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "s"
+  - platform: template
+    id: diag_sleep_s
+    name: "Estimated deep sleep time"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "s"
+  - platform: template
+    id: diag_previous_awake_s
+    name: "Previous awake time"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "s"
+  - platform: template
+    id: diag_previous_sleep_s
+    name: "Previous deep sleep time"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "s"
+  - platform: template
+    id: diag_wifi_s
+    name: "Wi-Fi enabled time"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "s"
+  - platform: template
+    id: diag_ble_s
+    name: "BLE advertising and setup time"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "s"
+  - platform: template
+    id: diag_display_s
+    name: "Display time"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "s"
+  - platform: template
+    id: diag_buzzer_s
+    name: "Buzzer time"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "s"
+  - platform: template
+    id: diag_wakes
+    name: "Deep sleep wakes"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 0
+  - platform: template
+    id: diag_wifi_failures
+    name: "Wi-Fi failures"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 0
+  - platform: template
+    id: diag_ha_failures
+    name: "HA failures"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 0
+  - platform: template
+    id: diag_min_v
+    name: "Minimum battery voltage"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "V"
+  - platform: template
+    id: diag_max_v
+    name: "Maximum battery voltage"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "V"
+  - platform: template
+    id: diag_min_c
+    name: "Minimum board temperature"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "°C"
+  - platform: template
+    id: diag_max_c
+    name: "Maximum board temperature"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "°C"
+  - platform: template
+    id: diag_duty_percent
+    name: "Awake duty cycle"
+    entity_category: diagnostic
+    update_interval: never
+    accuracy_decimals: 2
+    unit_of_measurement: "%"
+
 text_sensor:
+  - platform: template
+    id: diag_bssid
+    name: "Wi-Fi BSSID"
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: diag_ip
+    name: "Wi-Fi IP"
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: diag_ps
+    name: "Wi-Fi driver power save"
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: diag_pm
+    name: "CPU policy at report"
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: diag_reset
+    name: "Reset reason"
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: diag_wake
+    name: "Wake reason"
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: diag_watch
+    name: "TMP112 previous sleep alert"
+    entity_category: diagnostic
+    update_interval: never
   - platform: template
     id: mode_consistency
     name: Mode consistency
@@ -429,6 +989,10 @@ text_sensor:
     update_interval: never
 
 binary_sensor:
+  - platform: template
+    id: usb_host
+    name: USB host connected
+    entity_category: diagnostic
   - platform: template
     id: charging_detected
     name: Charging inferred
@@ -469,7 +1033,7 @@ external_components:
   - source:
       type: local
       path: components
-    components: [tmp112_sensor, chip_temperature, battery_adc, display_hourly, captive_portal, voltmeter_update]
+    components: [tmp112_sensor, chip_temperature, battery_adc, display_hourly, captive_portal, voltmeter_update, vm_ble]
 
 display_hourly:
   id: voltage_display
@@ -491,8 +1055,20 @@ interval:
       - lambda: |-
           if (voltmeter::beacon_until && (voltmeter_now_ms()>=voltmeter::beacon_until ||
               !voltmeter::ble_enabled() || !voltmeter::supply_allows_transmit(id(battery_voltage).state))) {
-            id(beacon_radio).advertising_stop();
+            voltmeter::vm_ble.advertising_stop();
             voltmeter::beacon_until=0;
-            if(!voltmeter::ble_enabled())id(beacon_radio).disable();
           }
+          using namespace voltmeter;
           voltmeter::consumer.tick();
+          const auto now=voltmeter_now_ms();
+          const bool setup=consumer.ble_setup_allowed();
+          vm_ble.tick(setup);
+          const bool display_on=id(voltage_display).is_powered();
+          activity.wifi(now,!id(wifi_radio).is_disabled());
+          activity.ble(now,beacon_until||vm_ble.configuration_active());
+          activity.display(now,display_on);
+          static float led=-1;
+          const float duty=status_duty(now);
+          if(led!=duty){led=duty;id(status_led).set_level(duty);}
+          apply_cpu_policy(consumer.idle_online()&&!display_on&&!sounding&&!beacon_until&&
+                           !usb_serial_jtag_is_connected()&&!duty);

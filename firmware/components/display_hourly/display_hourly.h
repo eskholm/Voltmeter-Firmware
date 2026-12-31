@@ -6,6 +6,7 @@
 #include "rtc_schedule.h"
 #include "esp_sleep.h"
 #include "esphome/components/deep_sleep/deep_sleep_component.h"
+#include <algorithm>
 namespace esphome::display_hourly {
 class DisplayHourly : public Component, public i2c::I2CDevice {
  public:
@@ -24,6 +25,8 @@ class DisplayHourly : public Component, public i2c::I2CDevice {
   void on_shutdown() override { this->off(); }
   // Only the timed SHOW sequence delays radio startup and sleep.
   bool is_pending() const { return this->mode_ == Mode::READINGS; }
+  // Commanded supply state, including the 20 ms power-up interval.
+  bool is_powered() const { return this->mode_ != Mode::OFF; }
   void off() {
     this->cancel_timeout("display_power");
     this->cancel_timeout("display_temperature");
@@ -35,9 +38,14 @@ class DisplayHourly : public Component, public i2c::I2CDevice {
     gpio_set_level(GPIO_NUM_20, 0);
     this->mode_ = Mode::OFF;
   }
-  void show_readings(float value, float temperature, unsigned pwm = 32) {
+  void show_readings(float value, float temperature, unsigned brightness_pct = 25,
+                     unsigned duration_ms = 3000, unsigned current_ma = 15) {
     this->temperature_ = temperature;
-    this->show_(voltmeter::voltage_segments(value), pwm, 3000);
+    // IS31FL3730 Rev. D, tables 6 and 7. Round to the nearest 1/128 duty.
+    // Select only the three supported row currents. Invalid inputs use 5 mA.
+    const uint8_t pwm = (std::clamp(brightness_pct, 1U, 100U) * 128 + 50) / 100;
+    const uint8_t current = current_ma == 15 ? 0x0a : current_ma == 10 ? 0x09 : 0x08;
+    this->show_(voltmeter::voltage_segments(value), pwm, std::clamp(duration_ms, 1000U, 8000U), current);
   }
   void show_configuration() { this->show_status("CFG"); }
   void show_status(const std::string &text) {
@@ -45,7 +53,7 @@ class DisplayHourly : public Component, public i2c::I2CDevice {
   }
  protected:
   enum class Mode : uint8_t { OFF, READINGS, STATUS_STARTING, STATUS };
-  void show_(std::array<uint8_t, 8> bytes, unsigned pwm, uint32_t duration) {
+  void show_(std::array<uint8_t, 8> bytes, uint8_t pwm, uint32_t duration, uint8_t current = 0x08) {
     for (auto &value : bytes) value = voltmeter::driver_segments(value);
     if (!duration && (this->mode_ == Mode::STATUS_STARTING || this->mode_ == Mode::STATUS)) {
       if (this->frame_ == bytes) return;
@@ -58,14 +66,14 @@ class DisplayHourly : public Component, public i2c::I2CDevice {
     this->frame_ = bytes;
     this->mode_ = duration ? Mode::READINGS : Mode::STATUS_STARTING;
     gpio_set_level(GPIO_NUM_20, 1);
-    this->set_timeout("display_power", 20, [this, pwm, duration]() {
+    this->set_timeout("display_power", 20, [this, pwm, duration, current]() {
       gpio_set_level(GPIO_NUM_21, 1);
       // Reset blanks all LEDs. Leave shutdown before setting PWM: the
       // datasheet warns restart resets PWM. Load visible data only afterwards.
       bool ok = this->reg_(0xff, 0) && this->reg_(0x00, 0x88) &&
-                (duration ? this->reg_(0x0d, 0x0a) : this->reg_(0x0d, 0x08)) &&  // 15 mA voltage, 5 mA status
+                (duration ? this->reg_(0x0d, current) : this->reg_(0x0d, 0x08)) &&  // Status always 5 mA.
                 this->reg_(0x00, 0x08) &&  // Matrix2 enabled, still blank
-                this->reg_(0x19, pwm >= 128 ? 0x80 : (pwm ? pwm : 1)) &&
+                this->reg_(0x19, pwm) &&
                 this->write_frame_();
       if (!ok) { this->fail_(); return; }
       if (duration) this->set_timeout("display_temperature", duration, [this, duration]() {

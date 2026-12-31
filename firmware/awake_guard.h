@@ -11,6 +11,9 @@ RTC_DATA_ATTR static uint32_t voltmeter_report_sequence = 0;
 [[noreturn]] static inline void voltmeter_emergency_sleep() {
   esp_wifi_stop();  // ESP_ERR_WIFI_NOT_INIT on early recovery is harmless.
   ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
+#ifdef ESP_PLATFORM
+  ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2, 0);
+#endif
   voltmeter_release_holds();
   voltmeter_hold_sleep_pins();
   esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);

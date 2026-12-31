@@ -7,6 +7,7 @@ struct PortalService {
  std::function<void()> close,updated;
  std::function<void(bool)> lan;
  std::function<bool(float)> trim;
+ std::function<bool(unsigned,float)> hardware;
  std::function<bool(unsigned)> display_code;
  std::function<bool()> update_power,upload_busy;
  std::function<bool()> resume;

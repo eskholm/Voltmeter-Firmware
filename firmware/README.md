@@ -1,84 +1,135 @@
 # VoltMeter firmware
 
-`voltmeter.yaml` is the only active firmware configuration. It uses pinned
-ESPHome2026.10.1 / ESP-IDF5.5.6 and an ESP32-C3 at80MHz. See
-[developer commands](../docs/development.md) and
-[programming/setup/recovery](../docs/programming.md).
+The active configuration is `voltmeter.yaml`. The target is an ESP32-C3 with
+4 MB flash. Builds use ESPHome 2026.10.1 and ESP-IDF 5.5.6. Use the existing
+OTA application partition and retain NVS, including Wi-Fi, thresholds,
+device identity and ADC calibration. No PCB changes are required.
 
-## Measurements, reports and repeating alarms
+## Use
 
-Voltage is measured every30min by default. Reporting is independently configurable
-at15/30/60/120/240/720/1440min (60min default), with fresh voltage and TMP112 temperature before starting radio. TMP112 uses
-a bounded one-shot conversion and verified shutdown; failed reads are unavailable.
-The existing ESP32 chip-temperature diagnostic is retained separately and does
-not represent ambient temperature. A first low reading starts a10s
-confirmation deadline; two consecutive qualifying measurements confirm the alarm.
-While confirmed, a25s monitoring wake deadline reserves5s for boot/acquisition so
-completed measurements can meet the30s requirement. Verify this on hardware.
+Tap SHOW for fresh battery voltage followed by TMP112 board temperature.
+The default is three seconds per reading. With saved Wi-Fi and an adequate
+supply this opens a ten-minute session. The firmware checks for updates after
+the display sequence and an API state subscription. Use Home Assistant's
+Firmware entity to install an available release. The web uploader on the
+station IP needs a separate one-time display code and the OTA application
+image. Do not send the merged USB factory image to the OTA endpoint.
 
-Warning produces150ms of4kHz PWM every5s. Critical takes precedence and produces
-150ms ON /150ms OFF /150ms ON every3s. There is no repetition limit. The MCU
-sleeps between pulses and measurements; outside setup, Wi-Fi is enabled for scheduled or
-explicit reports and a newly confirmed Critical transition. Recovery clears sound
-locally without waiting for a network. Invalid readings retain confirmed alarms,
-break pending confirmation, expose invalid status and retry at2s at most3times,
-then fall back to normal/alarm monitoring. RTC state is reset after power loss.
+The ESPHome API and local web settings are open to users on the same network.
+Use a trusted LAN. Hold SHOW for ten seconds to open the five-minute CFG
+hotspot. First-time setup can wait up to 15 minutes after Wi-Fi association
+for a Home Assistant subscription. Paired scheduled reports normally wait
+up to six seconds for that subscription. A short reply window allows a
+setting change without turning a routine report into a ten-minute session.
 
-The confirmed software battery mode selects one of two persistent threshold profiles.
-Factory-new and migrated devices remain Unconfigured until12V or24V is explicitly
-selected and saved. Unconfigured devices measure/display voltage but do not evaluate
-battery alarms. Mode changes cancel prior alarm state and require fresh confirmation.
-[Consumer configuration](../docs/configuration.md) stores settings in a new
-CRC-protected NVS record; existing Wi-Fi/API/calibration keys are unchanged.
-Periodic measurements and beeps do not save settings. Restore defaults excludes
-credentials, keys, calibration and identity.
+Select 12 V or 24 V explicitly to enable alarms. Each profile has its own
+warning, critical and charging thresholds. The reported charging state is
+inferred from voltage. Defaults are 13.50/13.20 V and 27.00/26.40 V.
+An active charging indication can extend a live Wi-Fi session. A session
+takes a fresh reading each minute. Outside a live session the regular
+measurement period is 30 minutes. Independent reporting intervals are
+1, 15, 30, 60, 120, 240, 720 and 1440 minutes. The default is 60 minutes.
 
-Short press shows fresh voltage for5s without a radio session solely for display.
-A10s hold opens the five-minute portal. Connection failure on a configured device
-never opens it. Manual and exceptional reports preserve the scheduled report phase.
-The voltage frame uses the original 15 mA setting. Status frames use 5 mA per
-LED and PWM 32 during setup and cold starts, including simultaneous Wi-Fi.
-Verify the combined current and visibility on hardware. GPIO holds keep the
-display, LED and piezo off during sleep.
+An initial low reading requires confirmation ten seconds later. Confirmed
+alarms use a 25-second measurement deadline. Warning sounds every five
+seconds and critical every three. The normal pattern is one 150 ms tone or
+two 150 ms tones separated by 150 ms. Short uses 100 ms pulses and gaps.
+Triple critical adds a third 150 ms pulse for critical alarms. The supply
+gates remain 10.4 V for ordinary radio traffic and 8 V for local alarms.
 
-Initial setup has a separate station-only window of 900 s after association.
-An encrypted state subscription saves one independent NVS marker. A cold start
-with saved Wi-Fi and a connected USB host retries setup until that marker exists.
-Timer reports always keep the 6 s subscription limit. The long wait checks
-supply every 30 s. The independent awake guard covers the applicable window
-plus teardown. See [status codes and recovery](../docs/configuration.md#wi-fi-and-home-assistant).
+## Hardware settings
 
-Radio requires valid battery voltage>=10.4V except during USB-connected
-setup. Local audible operation uses a separate conservative8V floor;
-this is a design limit requiring bench qualification, not a measured minimum.
-A failed sample does not pretend a new safe voltage; retained confirmed alarms
-continue using the last valid supply indication, subject to the hardware supervisor.
-Brownout/watchdog faults take a one-hour backoff rather than a rapid alarm/reset loop.
+Home Assistant and the Hardware section of the portal use the same validated
+NVS record. Saving an unchanged value does not rewrite it. Restore defaults
+clears the battery selection and resets these controls, retaining calibration
+and Wi-Fi. Status and pairing screens always use 5 mA and 25% brightness.
 
-## Identity, settings and recovery
+| Control | Range or options | Default |
+| --- | --- | --- |
+| Display | 1–100%, 5/10/15 mA, 1–8 s per reading | 25%, 15 mA, 3 s |
+| Green LED | 0–100%, Off / Online / Connection status | 100%, Online |
+| Buzzer | 1–5 kHz in 100 Hz steps, three patterns | 4 kHz, Standard |
+| Wi-Fi | TX limit 2–20 dBm, NONE / LIGHT / HIGH | 20 dBm, LIGHT |
+| BLE reports | −12 to +9 dBm in 3 dB steps, 100–500 ms intervals, 1–5 s window | +3 dBm, 100 ms, 2 s |
+| CPU | Fixed 80 MHz, 40–80 MHz DFS, DFS with automatic light sleep | Fixed |
+| TMP112 monitoring in deep sleep | Off / Enabled, high limit 0–80 °C | Off, 45 °C |
 
-ESPHome's stable name and MAC suffix support multiple devices without conflicting
-entity IDs. Native HA integration retains values after expected sleep, but receipt
-metadata is not a robust UTC last-seen timestamp after HA restarts and does not
-create an automatic age alarm.
+Online lights the LED when the API is subscribed. Connection status adds
+short flashes during association and subscription, and faster flashes during
+an update. Remote SHOW requests a new reading only during a live session.
+The physical SHOW button generates single_press and long_press events. With
+no subscriber, at most one event of each kind is held for the next connected
+report. The event delivery time can therefore be later than the press.
 
-The shared firmware image contains **no shared API key**. First boot generates an
-individual key with hardware entropy before ADC/radio setup and stores it in NVS.
-During the physically activated portal, use Show key to copy `/api-key`.
-A failed durable-key creation fails closed rather than starting radio activity.
+Wi-Fi power saving is separate from CPU frequency scaling. OTA requests
+Wi-Fi NONE. The Wi-Fi diagnostic reports the driver setting at sample time.
+The TX limit may be rounded or capped by the driver. Reducing power can
+reduce range. For automatic light sleep, switch the LED off and disconnect
+USB. Firmware permits it only when idle between operations in a live
+session. Driver locks and traffic may still prevent it. The CPU policy
+diagnostic does not measure the time spent in light sleep.
 
-Normal USB recovery does not erase NVS. Wi-Fi, the API key and calibration remain.
-`calibration.h` uses valid stored coefficients rather than replacing them with
-public-image defaults. Only an explicit factory build with
-`factory_write_calibration: true` may replace them; the public configuration is
-false. No physical unit has been calibrated yet. Persistent numeric preference
-IDs are intentionally unchanged by repository reorganization.
+## Phone setup without joining Wi-Fi
 
-GPIO18/19 connect to the ESP32-C3 native USB Serial/JTAG interface. GPIO20/21
-control the display power and bus, and are held LOW in sleep. The USB pins remain
-owned by the USB peripheral rather than being driven as ordinary GPIOs. BOOT and
-RESET provide ROM recovery even when the application is nonfunctional. There is
-no OTA or USB-Improv function; Wi-Fi configuration stays in captive portal.
+Hold SHOW until CFG. Use a BLE client such as nRF Connect to connect to
+VM CFG within the physical setup window. A valid battery reading of at
+least 10.4 V is required. Automatic first-time provisioning does not enable
+this service. Pair with 00 followed by the four digits shown on the display.
+Allow up to one minute to pair. One link is accepted per opening. The service
+requires Secure Connections with passkey authentication and does not bond.
 
-Host tests exercise actual component C++ with mocks. Real USB, GPIO timing, RF,
-live HA, current, brownout and thermal behavior still require prototypes.
+* Service 6f85b500-6ac8-44b2-9884-c7009c53a226
+* Characteristic 6f85b501-6ac8-44b2-9884-c7009c53a226
+
+Write one UTF-8 setting at a time with response, no newline, up to 20 bytes.
+Examples are shown below. Radio values are Wi-Fi, Bluetooth or Both.
+The ordinary BTHome advertisements remain unencrypted and non-connectable.
+Changing Wi-Fi credentials and performing OTA are outside the BLE service.
+
+~~~
+mode=12
+report=30
+warn12=12.10
+crit12=10.60
+warn24=24.20
+crit24=21.20
+audible=1
+trim=-1.5
+radio=Both
+dbm=3
+interval=100
+window=2000
+~~~
+
+## Diagnostics and limits
+
+* ADC mean, minimum, maximum, peak-to-peak and population standard deviation
+  use the same 48 raw conversions as each three-batch measurement. A failed
+  conversion invalidates the window. Only calibrated voltage drives alarms.
+* The TMP112 measures the board. The chip sensor measures the ESP32.
+  Optional sleep monitoring uses the TMP112 high threshold with 2 °C
+  hysteresis and one conversion every four seconds. The high threshold
+  accounts for the temperature offset. The ALERT signal cannot wake the
+  processor. A latched event is queried on the next wake. High has priority
+  over Unknown, Clear and Off until a subscribed report. Short intervals or
+  uncertain bus results may return Unknown. Short peaks can be missed. No peak
+  temperature or timestamp is inferred. This feature adds sensor current.
+* The portal lists the last 32 acquisitions with elapsed age. RTC history,
+  extrema, activity and failure counters survive ordinary deep sleep but reset
+  after a restart or loss of supply. Wi-Fi enabled time, BLE windows, display
+  and buzzer times may overlap. The BLE window includes controller startup.
+  Estimated deep sleep includes some shutdown and early boot overhead.
+* Estimated average current remains unavailable until all six Model values
+  have been set to positive measured currents in µA at the same input voltage.
+  Measure sleep and awake with accessories off. Enter only the additional
+  current for Wi-Fi, BLE, display and buzzer. Their time-weighted contributions
+  are added to the baseline. The result in mA is a model since restart.
+  Recalibrate when settings, load or supply voltage change. The board has no
+  current shunt. The model cannot determine capacity or state of charge.
+* A connected USB Serial/JTAG host receives a read-only diagnostic line at
+  each acquisition. USB host detection cannot identify the power source.
+  GPIO18/19 remain dedicated to USB. Use BOOT and RESET for ROM recovery.
+
+Host tests exercise production code with simulated I/O. Physical RF range,
+phone pairing, current consumption, USB operation, thermal response, display
+brightness and actual sleep transitions require a test on the assembled unit.
