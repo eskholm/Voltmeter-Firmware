@@ -231,15 +231,61 @@ static void paired_manual_test() {
   d.to_sleep(2000);assert(!radio.enabled);
   std::cout<<"PASS paired manual test from USB: 6 s, Err2, CFG restored, Done closes.\n";
 }
+static void charger_startup_display(){
+  for(bool host:{false,true}){
+    reset();configure_battery();save_wifi();assert(mark_ha_paired());
+    Device d(true,host);d.supply=NAN;d.rt.io.input_near_zero=[](){return true;};
+    auto conn=d.wait_for("Conn");d.station=d.ha=true;
+    d.run(100);assert(d.rt.edit_radio("Both"));  // No display delay in HA.
+    auto ha=d.wait_for("HA");auto done=d.wait_for("donE");auto off=d.wait_for("");
+    assert(ha>=conn+500&&done>=ha+500&&off>=done+3000&&off<=done+3100);
+    assert(d.log.size()==5&&d.log[0].second=="InIt"&&radio.enabled);
+    d.ha=false;d.run(1000);d.ha=true;d.run(61000);
+    assert(d.log.size()==5&&radio.enabled&&d.rt.edit_radio("Both"));
+  }
+  reset();configure_battery();save_wifi();assert(mark_ha_paired());
+  Device failure(true,false);failure.supply=NAN;failure.rt.io.input_near_zero=[](){return true;};
+  auto conn=failure.wait_for("Conn");auto err=failure.wait_for("Err1",12500);
+  assert(err==conn+12000);failure.expect_badge("Err1",err);
+  reset();configure_battery();save_wifi();
+  Device late(true,false);late.supply=NAN;late.rt.io.input_near_zero=[](){return true;};
+  late.wait_for("Conn");late.run(10000);assert(late.shown=="Conn");
+  late.station=true;late.wait_for("HA");late.run(5500);assert(late.shown=="HA");
+  esphome::save_fail=true;late.ha=true;late.wait_for("Err3");late.wait_for("");
+  assert(radio.enabled&&!ha_paired());
+  std::cout<<"PASS USB startup: readable InIt, Conn, HA, donE once, no delay to HA, Wi-Fi failure shows Err1.\n";
+}
+static void charger_interrupt_display(){
+  reset();configure_battery();save_wifi();assert(mark_ha_paired());
+  Device early(true,false);early.supply=NAN;early.rt.io.input_near_zero=[](){return true;};
+  early.run(100);levels[5]=0;early.run(100);levels[5]=1;early.station=early.ha=true;
+  early.run(3000);assert(radio.enabled);
+  for(auto &entry:early.log)assert(entry.second!="Conn"&&entry.second!="HA"&&entry.second!="donE");
+  for(bool remote:{false,true}){
+    reset();configure_battery();save_wifi();assert(mark_ha_paired());
+    Device d(true,false);d.supply=NAN;d.rt.io.input_near_zero=[](){return true;};
+    d.wait_for("Conn");d.station=d.ha=true;d.run(100);
+    if(remote)assert(d.rt.remote_show());
+    else {levels[5]=0;d.run(100);levels[5]=1;}
+    d.wait_for("V");d.run(5000);
+    assert(d.shown=="V"&&radio.enabled);
+    for(auto &entry:d.log)assert(entry.second!="donE"&&entry.second!="Err2");
+  }
+  std::cout<<"PASS physical and remote SHOW take priority over USB startup status.\n";
+}
 static void charger_power_on(){
   reset();configure_battery();save_wifi();assert(mark_ha_paired());
   Device d(true,false);d.supply=NAN;d.rt.io.input_near_zero=[](){return true;};
   bool web=false;
   portal_service.lan=[&](bool on){web=on;};
   const auto start=fake_ms;
-  d.run(1500);assert(radio.enabled&&!web&&d.shown.empty());
-  d.station=true;d.run(300000);assert(web&&radio.enabled&&!d.ha);
+  d.run(1500);assert(radio.enabled&&!web&&d.shown=="Conn");
+  d.station=true;const auto joined=fake_ms;d.wait_for("HA");
+  auto err=d.wait_for("Err2",6500);assert(err==joined+6000);
+  auto off=d.wait_for("");assert(off>=err+3000&&off<=err+3100);
+  d.run(290000);assert(web&&radio.enabled&&!d.ha);
   d.ha=true;d.run(100);assert(d.rt.edit_temperature(-1.f));
+  assert(d.shown.empty());
   while(fake_ms<start+599900)d.step();
   assert(web&&radio.enabled&&!d.rt.begin_remote_update());
   d.to_sleep(3000);assert(fake_ms>=start+600000&&!radio.enabled&&!web);
@@ -741,6 +787,7 @@ static void buzzer_patterns(){
   std::cout<<"PASS short and triple-critical buzzer patterns, warning/critical cadence and low-supply cutoff.\n";
 }
 int main() {
+  charger_startup_display();charger_interrupt_display();
   charger_power_on();charger_setup();charger_show();charger_guards();charger_upload_gate();
   ota_boot_display(false);ota_boot_display(true);
   hardware_controls();remote_display();deferred_gestures();ble_windows();buzzer_patterns();

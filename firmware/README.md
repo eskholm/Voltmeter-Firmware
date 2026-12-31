@@ -34,6 +34,9 @@ Use `http://<device-IP>/` for local settings during a Wi-Fi connection.
 To configure on a USB charger, leave the battery disconnected and apply
 USB power. A power-on with Wi-Fi enabled and saved opens the same ten-minute
 window. Tap **SHOW** to reopen it, or hold for ten seconds for `CFG`.
+Automatic USB startup shows `InIt`, `Conn`, `HA` and, on subscription,
+`donE`. Without a subscription after six seconds on Wi-Fi, `Err2` appears
+for three seconds. The web interface stays available for the session.
 All 48 ADC conversions must indicate a near-zero input. The board cannot
 distinguish an open input from a signal stuck at zero. Battery voltage is
 unavailable, and USB alone cannot authorize OTA or BLE transmissions.
