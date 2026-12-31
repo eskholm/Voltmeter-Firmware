@@ -7,6 +7,29 @@ for radio modes, alarm limits, button behavior and the eight sensors enabled
 by default. The project is licensed under [GPLv3](LICENSE). Keep the bundled
 third-party notices with their materials.
 
+## Install or recover over USB
+
+1. Download `VoltMeter-<version>-USB.html` from the
+   [release page](https://eskholm.github.io/Voltmeter-Firmware/).
+   Check the version and compare the file's SHA-256 with its entry in
+   [SHA256SUMS.txt](https://eskholm.github.io/Voltmeter-Firmware/SHA256SUMS.txt).
+   Open the saved file in desktop Chrome or Edge with Web Serial enabled.
+   The firmware and installer are included. No network connection, server
+   or other files are needed after download. For immediate use online,
+   select **Open in browser** on the release page.
+2. Disconnect the battery and USB before opening the enclosure. Hold **BOOT**,
+   connect a USB-C data cable, wait at least one second and release **BOOT**.
+   If USB is already connected, hold **BOOT**, tap **RESET**, wait one second
+   and release **BOOT**.
+3. Close other serial clients. Select **Connect and install** and choose
+   **Espressif USB Serial/JTAG**. Keep the computer awake and the cable
+   connected through verification. The installer writes the merged
+   `VoltMeter.bin` without a full-chip erase. All written sectors precede
+   the settings partition (NVS) at `0x390000`.
+4. If the board stays in download mode, release **BOOT** and tap **RESET**.
+   Check the running version on the device's web page or in Home Assistant
+   before repeating a write.
+
 ## Update through Home Assistant
 
 1. Use a stable supply. Tap **SHOW** on the device and wait for voltage and
@@ -32,7 +55,8 @@ LAN access. Use a trusted network. BTHome broadcasts are public.
 | Purpose | File | Source |
 | --- | --- | --- |
 | Local web upload | `VoltMeter.ota.bin` | `builds[0].ota.path` relative to the manifest URL, or the matching **VoltMeter-release** artifact |
-| First USB install or recovery | `VoltMeter.bin` | **VoltMeter-bootstrap** from the matching full build, with its own `build.json` and checksums |
+| First USB install or recovery | `VoltMeter-<version>-USB.html` | [Release page](https://eskholm.github.io/Voltmeter-Firmware/) or `firmware/<version>/` in **VoltMeter-release** |
+| Raw USB image for developers | `VoltMeter.bin` | **VoltMeter-bootstrap** from the matching full build, with its own `build.json` and checksums |
 
 For web OTA, tap physical **SHOW**, wait for the display to go blank and
 open the assigned Wi-Fi IP over HTTP. Select **Firmware update**, choose
@@ -40,10 +64,15 @@ the application file, request the code and enter the four digits within
 60 seconds. Select **Install and restart**. The temporary CFG hotspot does
 not accept uploads. The merged USB image must never be sent to OTA.
 
+GitHub Pages serves the latest release only. Earlier installers and their
+checksums remain available in the matching **VoltMeter-release** artifacts
+until they expire. Keep a copy for offline recovery.
 The [Actions runs](https://github.com/eskholm/Voltmeter-Firmware/actions/workflows/release.yml)
-identify full builds and metadata-only corrections. A notes correction
-preserves the binary and version and produces no new USB artifact. Use the
-manifest version to identify the public **build** commit. The latest commit
+identify full builds and metadata-only corrections. A correction to
+**What's new** regenerates the HTML with the original firmware and version.
+The HTML checksum can change. Use the checksum list from the same run.
+
+Use the manifest version to identify the public **build** commit. The latest commit
 can be a documentation edit. [SOURCE_REVISION](SOURCE_REVISION) records the
 latest synchronized upstream revision. Check the [deployed source revision](https://eskholm.github.io/Voltmeter-Firmware/SOURCE_REVISION)
 for the image currently being served. Compare the downloaded image against

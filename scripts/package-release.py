@@ -8,8 +8,9 @@ import shutil
 import sys
 import subprocess
 from project import ROOT, git_revision
+from usb_installer import package_usb
 
-def release_summary():
+def release_summary(*, installer_only):
     path = "firmware/whats-new.txt"
     if not (ROOT / path).is_file():
         raise SystemExit(f"Missing release note in {path}")
@@ -18,7 +19,7 @@ def release_summary():
         raise SystemExit(f"Write one short release note in {path} (1–180 characters)")
     # Each public sync is one release. Private development commits need not
     # change the note until the next publication.
-    if (ROOT / "SOURCE_REVISION").is_file():
+    if not installer_only and (ROOT / "SOURCE_REVISION").is_file():
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=ROOT, text=True)
         if git("ls-tree", "--name-only", "HEAD^", "--", path).strip():
@@ -28,8 +29,11 @@ def release_summary():
     return f"What's new\n\n{note}"
 
 if __name__ == "__main__":
-    summary = release_summary()
-    if sys.argv[1:] == ["--notes-only"]:
+    args = sys.argv[1:]
+    if args not in ([], ["--notes-only"], ["--installer-only"]):
+        raise SystemExit("Usage: package-release.py [--notes-only | --installer-only]")
+    summary = release_summary(installer_only=args == ["--installer-only"])
+    if args:
         # Edit a verified public release artifact without rebuilding its image.
         output = ROOT / ".build/release"
         if (output / "SOURCE_REVISION").read_bytes() != (ROOT / "SOURCE_REVISION").read_bytes():
@@ -37,12 +41,14 @@ if __name__ == "__main__":
         path = output / "manifest.json"
         manifest = json.loads(path.read_text())
         ota = manifest["builds"][0]["ota"]
-        ota["summary"] = summary
-        path.write_text(json.dumps(manifest, indent=2) + "\n")
-        print(f"Updated notes for {manifest['version']}\n{summary}")
+        if args == ["--notes-only"]:
+            ota["summary"] = summary
+            path.write_text(json.dumps(manifest, indent=2) + "\n")
+            print(f"Updated notes for {manifest['version']}\n{summary}")
+        elif ota["summary"] != summary:
+            raise SystemExit("Installer-only packaging cannot change the published notes")
+        package_usb(output)
         sys.exit(0)
-    if sys.argv[1:]:
-        raise SystemExit("Usage: package-release.py [--notes-only]")
     release = git_revision()
     if not re.fullmatch(r"[a-zA-Z0-9._-]+", release) or release.endswith("-dirty"):
         raise SystemExit("Release requires a clean committed Git revision")
@@ -73,7 +79,7 @@ if __name__ == "__main__":
         }],
     }
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    (output / "SHA256SUMS.txt").write_text(f"{sha}  {path}\n")
+    package_usb(output)
     (output / ".nojekyll").touch()
     print(summary)
     print(f"PASS static OTA feed: {release}, {len(image)} bytes, SHA256 {sha}")
