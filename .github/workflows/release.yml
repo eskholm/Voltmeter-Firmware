@@ -6,6 +6,7 @@ on:
       - "firmware/**"
       - "scripts/**"
       - "tests/**"
+      - "web/installer/**"
       - "SOURCE_REVISION"
       # Only distribution inputs can trigger a push deployment. Changes to
       # the workflow itself or Markdown must not replace the live feed.
@@ -29,10 +30,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Reuse the published image for release note corrections
+      - name: Reuse the matching release and USB build for notes or installer changes
         id: notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -44,7 +48,18 @@ jobs:
             test -n "$run"
             gh run download "$run" -n VoltMeter-release -D .build/release
             (cd .build/release && sha256sum -c SHA256SUMS.txt)
-            python scripts/package-release.py --notes-only
+            version=$(jq -er '.version | select(test("^[a-zA-Z0-9][a-zA-Z0-9._-]*$"))' .build/release/manifest.json)
+            sha=$(git rev-parse --verify --end-of-options "$version^{commit}")
+            full=$(gh run list --workflow release.yml --branch main --commit "$sha" --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+            test -n "$full"
+            gh run download "$full" -n VoltMeter-bootstrap -D .build/bootstrap
+            (cd .build/bootstrap && sha256sum -c SHA256SUMS.txt)
+            cp .build/bootstrap/{VoltMeter.bin,VoltMeter.ota.bin,build.json,SHA256SUMS.txt} web/installer/
+            if git diff --quiet HEAD^ HEAD -- firmware/whats-new.txt; then
+              python scripts/package-release.py --installer-only
+            else
+              python scripts/package-release.py --notes-only
+            fi
             echo 'only=true' >> "$GITHUB_OUTPUT"
           fi
       - name: Install pinned ESPHome
@@ -62,7 +77,14 @@ jobs:
         run: |
           python scripts/compile.py
           python scripts/package-release.py
+      - name: Verify the offline installer and release checksums
+        run: |
+          node tests/test_usb_installer.mjs
           (cd .build/release && sha256sum -c SHA256SUMS.txt)
+      - name: Test the downloaded file offline in Chrome
+        run: |
+          python -m pip install --target "$RUNNER_TEMP/usb-browser" playwright==1.55.0
+          PYTHONPATH="$RUNNER_TEMP/usb-browser" python tests/test_usb_browser.py
       - name: Include release source provenance
         run: |
           cp SOURCE_REVISION .build/release/
