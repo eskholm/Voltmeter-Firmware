@@ -1,1 +1,1 @@
-Configure VoltMeter on a USB charger without a battery. Power-on opens saved Wi-Fi for ten minutes. Tap SHOW to reconnect or hold it for ten seconds for CFG.
+USB startup now shows Conn, HA and donE after InIt when Wi-Fi and Home Assistant connect. If HA is slow, Err2 clears and the web interface stays available.

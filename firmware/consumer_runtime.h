@@ -156,8 +156,10 @@ class ConsumerRuntime {
    }
    if(bench_boot_){
     bench_boot_=false;
-    if(near_zero_&&!button_pending_&&!portal_&&!portal_network_&&voltmeter_has_saved_wifi())
+    if(near_zero_&&!button_pending_&&!show_requested_&&!portal_&&!portal_network_&&voltmeter_has_saved_wifi()){
+     usb_frame_at_=now+USB_FRAME_MS;
      bench_request_=show_requested_=true;
+    }
    }
    if(manual_display_){if(near_zero_||io.usb_connected()||(std::isfinite(io.voltage())&&io.voltage()>=LOCAL_SOUND_MIN_V))io.display(io.voltage());manual_display_=false;}
    if(io.display_pending()){fresh_ready_=true;return;}
@@ -238,6 +240,7 @@ class ConsumerRuntime {
  bool remote_show(){
   if(!editable()||network_!=3||!session_end_||portal_||pairing_||busy()||result_until_||
      io.display_pending()||!network_power())return false;
+  usb_frame_at_=0;
   manual_display_=true;
   if(!sample_phase_)force_sample_=true;
   return true;
@@ -383,11 +386,25 @@ class ConsumerRuntime {
   renew_session(now);
  }
  uint64_t result_until_{};
+ // Only automatic USB startup shows connection progress during a live session.
+ // Pace the display independently of Wi-Fi, API subscription and the awake guard.
+ static constexpr uint64_t USB_FRAME_MS=500;
+ uint64_t usb_frame_at_{};
+ bool usb_ha_shown_{};
  unsigned shown_minutes_{};
  void show(const std::string &text){if(io.show_status)io.show_status(text);}
  void show_result(const char *text,uint64_t now){
-  if(!show_network_)return;
+  if(!show_network_&&!usb_frame_at_)return;
+  usb_frame_at_=0;
   show(text);result_until_=now+3000;
+ }
+ void usb_progress(uint64_t now,bool connected){
+  if(!usb_frame_at_||network_==1||now<usb_frame_at_)return;
+  if(!io.station())show_result("Err1",now);
+  else if(!usb_ha_shown_){
+   show("HA");usb_ha_shown_=true;usb_frame_at_=now+USB_FRAME_MS;
+  }else if(network_==3&&connected)show_result(paired_?"donE":"Err3",now);
+  else if(!connected&&now-network_at_>=NORMAL_HA_MS)show_result("Err2",now);
  }
  void show_remaining(uint64_t elapsed){
   if(elapsed>=FIRST_HA_MS)return;
@@ -409,7 +426,7 @@ class ConsumerRuntime {
   flush_events();
   if(kind==Press::CONFIGURE){physical_cfg_=true;if(!portal_)open_portal(now);}
   else if(!portal_&&!pairing_){
-   result_until_=0;
+   usb_frame_at_=result_until_=0;
    manual_display_=true;
    if(!sample_phase_)force_sample_=true;
    if(network_>=1&&network_<=3)start_session(now);
@@ -499,7 +516,7 @@ class ConsumerRuntime {
    const auto remaining=portal_&&portal_end_>now?portal_end_-now:0;
    voltmeter_extend_guard(remaining>30000?(remaining+10000)*1000ULL:40000000ULL);
   }
-  if(show_network_)show("Conn");
+  if(show_network_||usb_frame_at_)show("Conn");
   else if(cold_&&requested)io.display_off();  // A silent OTA session has no status frame to replace InIt.
   wifi->disable();wifi->set_ap_timeout(0);
   wifi->clear_sta();wifi->enable(); // Framework loads key88491487 before any RAM STA override.
@@ -510,6 +527,7 @@ class ConsumerRuntime {
  }
  bool restore_after_disconnect_{},wifi_saved_queued_{};
  void stop_network(bool restore) {
+  usb_frame_at_=0;
   if(portal_service.lan)portal_service.lan(false);
   manual_end_=session_end_=0;led_on_=bench_session_=false;
   voltmeter_request_api_disconnect();network_=4;network_at_=voltmeter_now_ms();restore_after_disconnect_=restore;io.led(false);
@@ -530,6 +548,7 @@ class ConsumerRuntime {
   if(session_end_&&now>=session_end_){stop_network(false);return;}
   if(portal_service.lan)portal_service.lan(io.station());
   const bool connected=io.station()&&io.subscribed();
+  usb_progress(now,connected);
   if(connected!=led_on_){led_on_=connected;io.led(connected);}
   if(connected){flush_events();session_failure_counted_=false;}
   if(session_end_&&network_>=2){
@@ -564,7 +583,7 @@ class ConsumerRuntime {
     if(session_end_)voltmeter_alarm_runtime.exceptional=false;
     if(!paired_)paired_=mark_ha_paired();
     feedback_=paired_?"Wi-Fi and Home Assistant subscription succeeded; states queued":"HA subscribed but pairing marker could not be saved";
-    show_result(paired_?"donE":"Err3",now);
+    if(!usb_frame_at_)show_result(paired_?"donE":"Err3",now);
     check_firmware(now);
    }
    else if(now-network_at_>=(pairing_?FIRST_HA_MS:NORMAL_HA_MS)){
