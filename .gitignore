@@ -1,0 +1,12 @@
+.build/
+.venv/
+.esphome/
+__pycache__/
+*.pyc
+firmware/**/secrets.yaml
+firmware/secrets.yaml
+/docs/verification/
+/web/installer/VoltMeter.bin
+/web/installer/VoltMeter.ota.bin
+/web/installer/build.json
+/web/installer/SHA256SUMS.txt

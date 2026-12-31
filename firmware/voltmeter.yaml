@@ -1,0 +1,498 @@
+# VoltMeter consumer prototype. All electrical, RF and sleep-current tests require hardware.
+substitutions:
+  device_name: voltmeter
+  battery_calibration: '1.0'
+  battery_offset_voltage: '0.0'
+  factory_write_calibration: 'false'  # Manufacturing-only; public recovery never overwrites NVS calibration
+  display_pwm: '32'  # 1..128; 32=25percent, 128=daylight test setting
+
+esphome:
+  name: ${device_name}
+  friendly_name: Voltmeter
+  name_add_mac_suffix: true
+  project:
+    name: eskholm.voltmeter
+    version: !env_var VOLTMETER_GIT_REVISION development
+  build_path: build/voltmeter
+  includes:
+    - sleep_pins.h
+    - battery_policy.h
+    - hourly_schedule.h
+    - rtc_schedule.h
+    - awake_guard.h
+    - configuration.h
+    - button_policy.h
+    - native_report.h
+    - bthome.h
+    - calibration.h
+    - consumer_settings.h
+    - settings_store.h
+    - consumer_policy.h
+    - portal_service.h
+    - consumer_runtime.h
+  on_boot:
+    - priority: 1000
+      then:
+        - lambda: |-
+            voltmeter_release_holds();
+            if (!voltmeter::initialize_calibration(${battery_calibration}, ${battery_offset_voltage}, ${factory_write_calibration})) {
+              esp_deep_sleep(3600ULL * 1000000ULL);
+            }
+            id(voltage_display).set_sleep_component(id(hourly_sleep));
+            voltmeter_start_guard();
+    - priority: -100
+      then:
+        - lambda: |-
+            auto &io=voltmeter::consumer.io;
+            io.adc=[](){id(calibrated_battery_adc).update();return voltmeter::apply_calibration(id(calibrated_battery_adc).state * 42.948614232210f);};
+            io.voltage=[](){return id(battery_voltage).state;};
+            io.temperature=[](){return id(ambient_temperature).state;};
+            io.isolate=[](bool off){if(off)id(adc_isolation).turn_on();else id(adc_isolation).turn_off();};
+            io.beep=[](bool on){id(buzzer_pwm).set_level(on?0.5f:0.0f);};
+            io.led=[](bool on){if(on)id(status_led).turn_on();else id(status_led).turn_off();};
+            io.temperature_start=[](){id(ambient_temperature).update();id(esp32_chip_temperature).update();};
+            io.temperature_stop=[](){id(ambient_temperature).ensure_shutdown();id(temperature_valid).publish_state(std::isfinite(id(ambient_temperature).state));id(esp32_chip_temperature).ensure_shutdown();id(chip_temperature_valid).publish_state(std::isfinite(id(esp32_chip_temperature).state));};
+            io.temperature_pending=[](){return id(ambient_temperature).is_pending()||id(esp32_chip_temperature).is_pending();};
+            io.display=[](float v){id(voltage_display).show_readings(v,id(ambient_temperature).state,${display_pwm});};
+            io.display_off=[](){id(voltage_display).off();};
+            io.display_pending=[](){return id(voltage_display).is_pending();};
+            io.show_configuration=[](){id(voltage_display).show_configuration();};
+            io.show_status=[](const std::string &text){id(voltage_display).show_status(text);};
+            io.station=[](){return id(wifi_radio).is_connected();};
+            io.subscribed=[](){return id(voltmeter_api).is_connected_with_state_subscription();};
+            io.usb_connected=[](){return usb_serial_jtag_is_connected();};
+            io.pending_boot=[](){esp_ota_img_states_t state{};return esp_ota_get_state_partition(esp_ota_get_running_partition(),&state)==ESP_OK&&state==ESP_OTA_IMG_PENDING_VERIFY;};
+            id(firmware_update).set_guards(
+              [](){return voltmeter::consumer.remote_check_allowed();},
+              [](){return voltmeter::consumer.begin_remote_update();},
+              [](){voltmeter::consumer.end_remote_update();});
+            io.check_firmware=[](){id(firmware_update).check();};
+            io.publish=[](float v,bool valid,bool low,bool critical,uint32_t seq){
+              id(battery_voltage).publish_state(valid?v:NAN);
+              id(battery_valid).publish_state(valid);
+              id(low_battery).publish_state(low);id(critical_battery).publish_state(critical);
+              id(report_sequence).publish_state(seq);
+              id(battery_mode).publish_state(voltmeter::mode_name(voltmeter::settings.mode));
+            };
+            io.publish_mode=[](){
+              id(battery_mode).publish_state(voltmeter::mode_name(voltmeter::settings.mode));
+              id(battery_valid).publish_state(voltmeter_alarm_runtime.valid);
+              if(!voltmeter_alarm_runtime.valid)id(battery_voltage).publish_state(NAN);
+              id(monitoring_configured).publish_state(voltmeter::operational_mode(voltmeter::settings.mode));
+              id(mode_consistency).publish_state(voltmeter::consistency_name(voltmeter_alarm_runtime.consistency));
+              id(low_battery).publish_state(voltmeter_battery_state.low);id(critical_battery).publish_state(voltmeter_battery_state.critical);
+            };
+            io.publish_report=[](uint32_t seq){
+              id(report_counter).publish_state(seq);
+              if (!voltmeter::ble_enabled() || !voltmeter::supply_allows_transmit(id(battery_voltage).state)) return;
+              auto packet=voltmeter::bthome_packet(seq,id(battery_voltage).state,
+                id(ambient_temperature).state,id(esp32_chip_temperature).state,
+                id(low_battery).state,id(charging_detected).state,id(critical_battery).state);
+              if (!id(beacon_radio).is_active()) id(beacon_radio).enable();
+              id(beacon_radio).advertising_set_service_data_and_name(packet,false);
+              if (!voltmeter::beacon_until) id(beacon_radio).advertising_start();
+              voltmeter::beacon_until=voltmeter_now_ms()+2000;
+            };
+            io.publish_label=[](const std::string &name){id(device_label).publish_state(name);};
+            io.charging=[](bool active){id(charging_detected).publish_state(active);};
+            io.publish_settings=[](){
+              id(warning12).publish_state(voltmeter::settings.warning12/1000.f);
+              id(critical12).publish_state(voltmeter::settings.critical12/1000.f);
+              id(warning24).publish_state(voltmeter::settings.warning24/1000.f);
+              id(critical24).publish_state(voltmeter::settings.critical24/1000.f);
+              id(charge_start12).publish_state(voltmeter::charge_limits.start12/1000.f);
+              id(charge_stop12).publish_state(voltmeter::charge_limits.stop12/1000.f);
+              id(charge_start24).publish_state(voltmeter::charge_limits.start24/1000.f);
+              id(charge_stop24).publish_state(voltmeter::charge_limits.stop24/1000.f);
+              id(tmp_trim).publish_state(voltmeter::temperature_tenths/10.f);
+              id(radio_mode_selection).publish_state(voltmeter::radio_mode_name());
+              id(report_interval).publish_state(std::to_string(voltmeter::settings.report_minutes));
+              id(audible_alerts).publish_state(voltmeter::settings.audible);
+            };
+            io.sleep=[](){id(hourly_sleep).begin_sleep();};
+            voltmeter::consumer.begin();
+  on_shutdown:
+    priority: 700
+    then:
+      - output.turn_off: buzzer_pwm
+      - switch.turn_off: status_led
+      - switch.turn_on: adc_isolation
+      - lambda: id(ambient_temperature).ensure_shutdown();id(esp32_chip_temperature).ensure_shutdown();
+      - lambda: |-
+          id(voltage_display).off();
+          id(hourly_sleep).set_sleep_duration(voltmeter::remaining_ms(voltmeter_schedule, voltmeter_now_ms()));
+          voltmeter_hold_sleep_pins();
+
+esp32:
+  board: esp32-c3-devkitm-1
+  flash_size: 4MB
+  cpu_frequency: 80MHz
+  framework:
+    type: esp-idf
+    advanced:
+      enable_ota_rollback: false  # Custom portal owns confirmation; SDK rollback is explicitly enabled below.
+    sdkconfig_options:
+      CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE: "y"
+      CONFIG_ESP_TASK_WDT_TIMEOUT_S: "10"
+      CONFIG_ESP_SLEEP_GPIO_ENABLE_INTERNAL_RESISTORS: "n"
+      CONFIG_ESP_CONSOLE_NONE: "n"
+      CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG: "y"
+      CONFIG_ESP_CONSOLE_SECONDARY_NONE: "y"
+      CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG: "n"
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+  baud_rate: 0
+  level: WARN
+
+wifi:
+  id: wifi_radio
+  ap:
+    ssid: Voltmeter
+    ap_timeout: 0s
+  enable_on_boot: false
+  reboot_timeout: 0s
+  power_save_mode: LIGHT
+
+esp32_ble:
+  id: beacon_radio
+  enable_on_boot: false
+  advertising: true
+
+api:
+  id: voltmeter_api
+  reboot_timeout: 0s
+
+captive_portal:
+  compression: gzip
+
+# Managed HTTPS pull only; no unrestricted native OTA listener.
+# The local portal continues to require the physical SHOW code.
+http_request:
+  id: firmware_https
+  verify_ssl: true
+  follow_redirects: false
+  timeout: 5s
+  buffer_size_rx: 2048
+
+ota:
+  - platform: http_request
+    id: firmware_pull
+
+safe_mode:
+  disabled: true  # Keep the existing fresh-voltage/Wi-Fi boot confirmation.
+
+update:
+  - platform: http_request
+    id: release_source
+    internal: true
+    source: !env_var VOLTMETER_MANIFEST_URL https://eskholm.github.io/Voltmeter/manifest.json
+    update_interval: never
+  - platform: voltmeter_update
+    id: firmware_update
+    name: Firmware
+    source_id: release_source
+
+deep_sleep:
+  id: hourly_sleep
+  sleep_duration: 60min
+
+switch:
+  - platform: template
+    id: audible_alerts
+    name: Audible alerts
+    entity_category: config
+    restore_mode: DISABLED
+    turn_on_action:
+      - lambda: |-
+          auto cfg = voltmeter::settings;
+          cfg.audible = 1;
+          voltmeter::consumer.edit_settings(cfg);
+    turn_off_action:
+      - lambda: |-
+          auto cfg = voltmeter::settings;
+          cfg.audible = 0;
+          voltmeter::consumer.edit_settings(cfg);
+  - platform: gpio
+    id: adc_isolation
+    pin: GPIO10
+    restore_mode: ALWAYS_ON
+    internal: true
+  - platform: gpio
+    id: status_led
+    pin: GPIO6
+    restore_mode: ALWAYS_OFF
+    internal: true
+
+output:
+  - platform: ledc
+    id: buzzer_pwm
+    pin: GPIO7
+    frequency: 4kHz
+
+number:
+  - platform: template
+    id: warning12
+    name: "12 V warning"
+    entity_category: config
+    unit_of_measurement: "V"
+    mode: box
+    min_value: 8
+    max_value: 18
+    step: 0.01
+    update_interval: never
+    set_action:
+      - lambda: voltmeter::consumer.edit_threshold(&voltmeter::LegacyUserSettings::warning12, x);
+  - platform: template
+    id: critical12
+    name: "12 V critical"
+    entity_category: config
+    unit_of_measurement: "V"
+    mode: box
+    min_value: 8
+    max_value: 17.29
+    step: 0.01
+    update_interval: never
+    set_action:
+      - lambda: voltmeter::consumer.edit_threshold(&voltmeter::LegacyUserSettings::critical12, x);
+  - platform: template
+    id: warning24
+    name: "24 V warning"
+    entity_category: config
+    unit_of_measurement: "V"
+    mode: box
+    min_value: 16
+    max_value: 36
+    step: 0.01
+    update_interval: never
+    set_action:
+      - lambda: voltmeter::consumer.edit_threshold(&voltmeter::LegacyUserSettings::warning24, x);
+  - platform: template
+    id: critical24
+    name: "24 V critical"
+    entity_category: config
+    unit_of_measurement: "V"
+    mode: box
+    min_value: 16
+    max_value: 34.59
+    step: 0.01
+    update_interval: never
+    set_action:
+      - lambda: voltmeter::consumer.edit_threshold(&voltmeter::LegacyUserSettings::critical24, x);
+  - platform: template
+    id: charge_start12
+    name: "12 V charging inferred start"
+    entity_category: config
+    unit_of_measurement: "V"
+    mode: box
+    min_value: 10.4
+    max_value: 18
+    step: 0.01
+    update_interval: never
+    set_action:
+      - lambda: voltmeter::consumer.edit_charge_limit(&voltmeter::ChargeLimits::start12, x);
+  - platform: template
+    id: charge_stop12
+    name: "12 V charging inferred stop"
+    entity_category: config
+    unit_of_measurement: "V"
+    mode: box
+    min_value: 10.4
+    max_value: 18
+    step: 0.01
+    update_interval: never
+    set_action:
+      - lambda: voltmeter::consumer.edit_charge_limit(&voltmeter::ChargeLimits::stop12, x);
+  - platform: template
+    id: charge_start24
+    name: "24 V charging inferred start"
+    entity_category: config
+    unit_of_measurement: "V"
+    mode: box
+    min_value: 20.8
+    max_value: 36
+    step: 0.01
+    update_interval: never
+    set_action:
+      - lambda: voltmeter::consumer.edit_charge_limit(&voltmeter::ChargeLimits::start24, x);
+  - platform: template
+    id: charge_stop24
+    name: "24 V charging inferred stop"
+    entity_category: config
+    unit_of_measurement: "V"
+    mode: box
+    min_value: 20.8
+    max_value: 36
+    step: 0.01
+    update_interval: never
+    set_action:
+      - lambda: voltmeter::consumer.edit_charge_limit(&voltmeter::ChargeLimits::stop24, x);
+  - platform: template
+    id: tmp_trim
+    name: "Temperature offset"
+    entity_category: config
+    unit_of_measurement: "°C"
+    mode: box
+    min_value: -10
+    max_value: 10
+    step: 0.1
+    update_interval: never
+    set_action:
+      - lambda: voltmeter::consumer.edit_temperature(x);
+
+select:
+  - platform: template
+    id: radio_mode_selection
+    name: Radio mode
+    entity_category: config
+    options: ["Wi-Fi", "Bluetooth", "Both"]
+    update_interval: never
+    set_action:
+      - lambda: voltmeter::consumer.edit_radio(x);
+
+  - platform: template
+    id: report_interval
+    name: Report interval (minutes)
+    entity_category: config
+    options: ["1", "15", "30", "60", "120", "240", "720", "1440"]
+    update_interval: never
+    set_action:
+      - lambda: |-
+          auto cfg = voltmeter::settings;
+          cfg.report_minutes = std::strtoul(x.c_str(), nullptr, 10);
+          voltmeter::consumer.edit_settings(cfg);
+
+button:
+  - platform: template
+    name: Buzzer test while awake
+    on_press:
+      - lambda: voltmeter::consumer.request_buzzer_test();
+
+sensor:
+  - platform: template
+    id: report_counter
+    name: Report counter
+    entity_category: diagnostic
+    force_update: true
+    update_interval: never
+  - platform: template
+    id: report_sequence
+    name: Measurement counter
+    entity_category: diagnostic
+    force_update: true
+    accuracy_decimals: 0
+    update_interval: never
+  - platform: battery_adc
+    id: calibrated_battery_adc
+    update_interval: never
+    internal: true
+  - platform: template
+    id: battery_voltage
+    name: Battery voltage
+    unit_of_measurement: V
+    device_class: voltage
+    force_update: true
+    state_class: measurement
+    accuracy_decimals: 2
+    update_interval: never
+  - platform: tmp112_sensor
+    id: ambient_temperature
+    filters:
+      - lambda: return x + voltmeter::temperature_tenths / 10.0f;
+    name: Temperature
+    address: 0x48
+    force_update: true
+    accuracy_decimals: 2
+    update_interval: never
+  - platform: chip_temperature
+    id: esp32_chip_temperature
+    name: ESP32 chip temperature
+    entity_category: diagnostic
+    force_update: true
+    accuracy_decimals: 1
+    update_interval: never
+
+text_sensor:
+  - platform: template
+    id: mode_consistency
+    name: Mode consistency
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: device_label
+    name: Device label
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: battery_mode
+    name: Battery mode
+    update_interval: never
+
+binary_sensor:
+  - platform: template
+    id: charging_detected
+    name: Charging inferred
+    device_class: battery_charging
+  - platform: template
+    id: monitoring_configured
+    name: Monitoring configured
+    entity_category: diagnostic
+  - platform: gpio
+    id: physical_button
+    internal: true
+    pin:
+      number: GPIO5
+      mode: INPUT
+      inverted: true
+  - platform: template
+    id: low_battery
+    name: Low battery
+    device_class: battery
+  - platform: template
+    id: critical_battery
+    name: Critical battery
+    device_class: problem
+  - platform: template
+    id: battery_valid
+    name: Measurement valid
+    entity_category: diagnostic
+  - platform: template
+    id: temperature_valid
+    name: Temperature valid
+    entity_category: diagnostic
+  - platform: template
+    id: chip_temperature_valid
+    name: Chip temperature valid
+    entity_category: diagnostic
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [tmp112_sensor, chip_temperature, battery_adc, display_hourly, captive_portal, voltmeter_update]
+
+display_hourly:
+  id: voltage_display
+  address: 0x60
+
+i2c:
+  sda: GPIO1
+  scl: GPIO3
+  frequency: 50kHz
+  scan: false
+  timeout: 10ms
+  sda_pullup_enabled: false
+  scl_pullup_enabled: false
+
+# The independent ESP timer guard remains a fail-safe for scheduler faults.
+interval:
+  - interval: 10ms
+    then:
+      - lambda: |-
+          if (voltmeter::beacon_until && (voltmeter_now_ms()>=voltmeter::beacon_until ||
+              !voltmeter::ble_enabled() || !voltmeter::supply_allows_transmit(id(battery_voltage).state))) {
+            id(beacon_radio).advertising_stop();
+            voltmeter::beacon_until=0;
+            if(!voltmeter::ble_enabled())id(beacon_radio).disable();
+          }
+          voltmeter::consumer.tick();

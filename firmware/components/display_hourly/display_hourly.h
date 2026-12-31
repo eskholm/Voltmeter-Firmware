@@ -1,0 +1,93 @@
+#pragma once
+#include "esphome/core/component.h"
+#include "esphome/components/i2c/i2c.h"
+#include "driver/gpio.h"
+#include "display_protocol.h"
+#include "rtc_schedule.h"
+#include "esp_sleep.h"
+#include "esphome/components/deep_sleep/deep_sleep_component.h"
+namespace esphome::display_hourly {
+class DisplayHourly : public Component, public i2c::I2CDevice {
+ public:
+  void set_sleep_component(deep_sleep::DeepSleepComponent *sleep) { this->sleep_ = sleep; }
+  void on_powerdown() override {
+    // Capture and arm the SAME polarity after teardown, so a short tap that
+    // ends during ROM boot is distinguishable from a release-only wake.
+    gpio_set_direction(GPIO_NUM_5, GPIO_MODE_INPUT);
+    const bool held = gpio_get_level(GPIO_NUM_5) == 0;
+    voltmeter_schedule.wait_release = held;
+    esp_deep_sleep_enable_gpio_wakeup(1ULL << 5, held ? ESP_GPIO_WAKEUP_GPIO_HIGH : ESP_GPIO_WAKEUP_GPIO_LOW);
+    if (this->sleep_ != nullptr)
+      this->sleep_->set_sleep_duration(voltmeter::remaining_ms(voltmeter_schedule, voltmeter_now_ms()));
+  }
+  void setup() override { this->off(); }
+  void on_shutdown() override { this->off(); }
+  // Only the timed SHOW sequence delays radio startup and sleep.
+  bool is_pending() const { return this->mode_ == Mode::READINGS; }
+  void off() {
+    this->cancel_timeout("display_power");
+    this->cancel_timeout("display_temperature");
+    this->cancel_timeout("display_off");
+    // Disable the bus BEFORE removing power, independent of I2C responsiveness.
+    gpio_set_direction(GPIO_NUM_21, GPIO_MODE_OUTPUT);
+    gpio_set_level(GPIO_NUM_21, 0);
+    gpio_set_direction(GPIO_NUM_20, GPIO_MODE_OUTPUT);
+    gpio_set_level(GPIO_NUM_20, 0);
+    this->mode_ = Mode::OFF;
+  }
+  void show_readings(float value, float temperature, unsigned pwm = 32) {
+    this->temperature_ = temperature;
+    this->show_(voltmeter::voltage_segments(value), pwm, 3000);
+  }
+  void show_configuration() { this->show_status("CFG"); }
+  void show_status(const std::string &text) {
+    this->show_(voltmeter::status_segments(text), 32, 0);
+  }
+ protected:
+  enum class Mode : uint8_t { OFF, READINGS, STATUS_STARTING, STATUS };
+  void show_(std::array<uint8_t, 8> bytes, unsigned pwm, uint32_t duration) {
+    for (auto &value : bytes) value = voltmeter::driver_segments(value);
+    if (!duration && (this->mode_ == Mode::STATUS_STARTING || this->mode_ == Mode::STATUS)) {
+      if (this->frame_ == bytes) return;
+      this->frame_ = bytes;
+      // The pending power-up callback always reads the latest frame.
+      if (this->mode_ == Mode::STATUS && !this->write_frame_()) this->fail_();
+      return;
+    }
+    this->off();
+    this->frame_ = bytes;
+    this->mode_ = duration ? Mode::READINGS : Mode::STATUS_STARTING;
+    gpio_set_level(GPIO_NUM_20, 1);
+    this->set_timeout("display_power", 20, [this, pwm, duration]() {
+      gpio_set_level(GPIO_NUM_21, 1);
+      // Reset blanks all LEDs. Leave shutdown before setting PWM: the
+      // datasheet warns restart resets PWM. Load visible data only afterwards.
+      bool ok = this->reg_(0xff, 0) && this->reg_(0x00, 0x88) &&
+                (duration ? this->reg_(0x0d, 0x0a) : this->reg_(0x0d, 0x08)) &&  // 15 mA voltage, 5 mA status
+                this->reg_(0x00, 0x08) &&  // Matrix2 enabled, still blank
+                this->reg_(0x19, pwm >= 128 ? 0x80 : (pwm ? pwm : 1)) &&
+                this->write_frame_();
+      if (!ok) { this->fail_(); return; }
+      if (duration) this->set_timeout("display_temperature", duration, [this, duration]() {
+        this->frame_ = voltmeter::temperature_segments(this->temperature_);
+        for (auto &value : this->frame_) value = voltmeter::driver_segments(value);
+        if (!this->write_frame_()) { this->fail_(); return; }
+        this->set_timeout("display_off", duration, [this]() { this->off(); });
+      });
+      else this->mode_ = Mode::STATUS;
+    });
+  }
+  bool write_frame_() {
+    return this->write_register(0x0e, this->frame_.data(), this->frame_.size()) == i2c::ERROR_OK &&
+           this->reg_(0x0c, 0);
+  }
+  void fail_() { this->status_set_warning(); this->off(); }
+  bool reg_(uint8_t reg, uint8_t value) {
+    return this->write_register(reg, &value, 1) == i2c::ERROR_OK;
+  }
+  float temperature_{NAN};
+  Mode mode_{Mode::OFF};
+  std::array<uint8_t, 8> frame_{};
+  deep_sleep::DeepSleepComponent *sleep_{nullptr};
+};
+}

@@ -1,0 +1,17 @@
+{
+  "upstream": "https://github.com/esphome/esphome/tree/2026.10.1/esphome/components/captive_portal",
+  "license": "MIT",
+  "original_sha256": {
+    "dns_server_esp32_idf.h": "d4ad39f61f3fbe6ea446e467dd4d8fb5f619e5d5fcca55e5c5d006fa787107ee",
+    "dns_server_esp32_idf.cpp": "37c22321c5001bae3dba34c58622d7ab11f975bda4be06635b5b1d331bc702d9",
+    "captive_portal.h": "b8716c99b0fcd673d7878e53d59f70016788bf5f4e594ea462c4c74ba0bcee85",
+    "captive_portal.cpp": "2a90dba9afc2860bc0d295863321d053821fce6dd545d10e4f1849d4ece45ee7",
+    "captive_index.h": "a9a635c8c8c2b764c96b5ccf7cfbc24f0fa88b13b9cd18caf4688b092f9f8b6d",
+    "__init__.py": "cd0cdf5b72230c093095320867e2f08a00fd89b32fe6cf4e2104b360a24afae3"
+  },
+  "changes": [
+    "Remove ota.web_server from AUTO_LOAD",
+    "Remove OTA form from bundled gzip page; Wi-Fi UI otherwise unchanged"
+  ],
+  "restriction": "Only gzip compression is qualified by this project."
+}

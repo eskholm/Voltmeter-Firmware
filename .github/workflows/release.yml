@@ -1,0 +1,75 @@
+name: Build and publish VoltMeter firmware
+on:
+  push:
+    branches: [main]
+    paths:
+      - "firmware/**"
+      - "scripts/**"
+      - "tests/**"
+      - "SOURCE_REVISION"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: voltmeter-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VOLTMETER_MANIFEST_URL: https://eskholm.github.io/Voltmeter-Firmware/manifest.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install pinned ESPHome
+        run: pip install -r firmware/requirements.txt
+      - name: Test production firmware logic
+        run: |
+          mkdir -p docs/verification web/installer
+          python scripts/test-consumer.py
+          python scripts/test-consumer-extended.py
+          python scripts/test-portal.py
+      - name: Build and verify OTA image
+        run: |
+          python scripts/compile.py
+          python scripts/package-release.py
+          (cd .build/release && sha256sum -c SHA256SUMS.txt)
+      - name: Include release source provenance
+        run: |
+          cp SOURCE_REVISION .build/release/
+          cp LICENSE .build/release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoltMeter-bootstrap
+          path: |
+            web/installer/VoltMeter.ota.bin
+            web/installer/VoltMeter.bin
+            web/installer/build.json
+            web/installer/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoltMeter-release
+          path: .build/release/
+          include-hidden-files: true
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .build/release
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy verified firmware feed
+        id: deployment
+        uses: actions/deploy-pages@v4
